@@ -1,0 +1,39 @@
+-- Um ano de lancamentos INVENTADOS, para ver o painel funcionando sem usar dados de ninguem.
+-- Rode em um banco de teste, depois dos arquivos de banco/:  psql -d fazenda -f demo/dados_inventados.sql
+BEGIN;
+INSERT INTO pessoas (nome) SELECT v FROM (VALUES ('Ana'), ('João'), ('Maria'), ('Casa')) AS p(v)
+ WHERE NOT EXISTS (SELECT 1 FROM pessoas WHERE nome = v);
+UPDATE propriedade SET nome = 'Fazenda de exemplo', hectares_cafe = 10;
+INSERT INTO safras (nome, inicio, fim) VALUES ('2025/26', '2025-07-01', '2026-06-30') ON CONFLICT DO NOTHING;
+
+-- (categoria, atividade, meses em que acontece, valor medio, dia, descricao, loja, pagamento, quem mandou, retirada de)
+WITH modelo(cat, ativ, meses, valor, dia, descr, loja, pag, quem, benef) AS (VALUES
+  ('Salários e encargos',      'Geral', '{1,2,3,4,5,6,7,8,9,10,11,12}'::int[], 2650, 5,  'Salário do mês',            NULL,                  'pix',      'Ana',   NULL),
+  ('Energia elétrica',         'Geral', '{1,2,3,4,5,6,7,8,9,10,11,12}',          410, 12, 'Conta de luz',              'Companhia de energia','boleto',   'Ana',   NULL),
+  ('Combustível',              'Geral', '{1,2,3,4,5,6,7,8,9,10,11,12}',          520, 8,  'Diesel do trator',          'Posto Central',       'pix',      'João',  NULL),
+  ('Combustível',              'Café',  '{4,5,6,7,8}',                           690, 21, 'Diesel do secador',         'Posto Central',       'pix',      'João',  NULL),
+  ('Adubo / fertilizante',     'Café',  '{2,10,12}',                            6200, 14, 'Adubo 20-05-20',            'Agro Vale',           'boleto',   'Ana',   NULL),
+  ('Adubo / fertilizante',     'Cacau', '{3,11}',                               1850, 17, 'Adubo do cacau',            'Agro Vale',           'boleto',   'Ana',   NULL),
+  ('Defensivos',               'Café',  '{1,3,11}',                             1400, 19, 'Defensivo da lavoura',      'Agro Vale',           'cartao',   'Ana',   NULL),
+  ('Mão de obra - colheita',   'Café',  '{5,6,7,8}',                            7400, 28, 'Turma da colheita',         NULL,                  'dinheiro', 'João',  NULL),
+  ('Mão de obra - diárias',    'Cacau', '{2,4,6,9,11}',                          900, 23, 'Poda e quebra do cacau',    NULL,                  'pix',      'João',  NULL),
+  ('Manutenção de máquinas',   'Geral', '{3,9,12}',                             1250, 10, 'Revisão do trator',         'Oficina do Beto',     'pix',      'João',  NULL),
+  ('Ração / sal mineral',      'Gado',  '{1,3,5,7,9,11}',                        780, 9,  'Sal mineral',               'Casa do Produtor',    'pix',      'Maria', NULL),
+  ('Vacina / veterinário',     'Gado',  '{5,11}',                                640, 15, 'Vacina do rebanho',         'Casa do Produtor',    'cartao',   'Maria', NULL),
+  ('Venda de café',            'Café',  '{7,8,9,10,11}',                       21500, 26, 'Venda de café conilon',     'Cooperativa',         'pix',      'Ana',   NULL),
+  ('Venda de cacau',           'Cacau', '{2,4,6,8,10,12}',                      5200, 20, 'Venda de cacau seco',       'Armazém Boa Safra',   'pix',      'Ana',   NULL),
+  ('Venda de gado',            'Gado',  '{3,9}',                                9600, 18, 'Venda de bezerros',         'Leilão da cidade',    'transferencia','Maria',NULL),
+  ('Retirada',                 NULL,    '{1,2,3,4,5,6,7,8,9,10,11,12}',          980, 16, 'Compras de mercado',        'Supermercado Bom Dia','cartao',   'Maria', 'Casa'),
+  ('Retirada',                 NULL,    '{3,6,9,12}',                           1500, 22, 'Uso pessoal',               NULL,                  'pix',      'João',  'João'),
+  ('Retirada',                 NULL,    '{4,8,12}',                             1200, 11, 'Uso pessoal',               NULL,                  'pix',      'Maria', 'Maria')
+)
+INSERT INTO lancamentos (data, valor, categoria_id, atividade_id, lancado_por_id, beneficiario_id, contraparte, forma_pagamento, descricao, status)
+SELECT make_date(2026, m, dia), round((valor * (0.85 + ((m * 37 + valor::int + dia * 11) % 31) / 100.0))::numeric, 2),
+       c.id, a.id, q.id, b.id, loja, pag, descr, 'confirmado'
+  FROM modelo
+  CROSS JOIN LATERAL unnest(meses) AS m
+  JOIN categorias c ON c.nome = cat
+  LEFT JOIN atividades a ON a.nome = ativ
+  JOIN LATERAL (SELECT id FROM pessoas WHERE nome = quem  ORDER BY id LIMIT 1) q ON true
+  LEFT JOIN LATERAL (SELECT id FROM pessoas WHERE nome = benef ORDER BY id LIMIT 1) b ON true;
+COMMIT;

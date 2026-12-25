@@ -1,0 +1,15 @@
+# Nunca vao para o GitHub: chaves, dados da familia e copias do banco
+.env
+.env.*
+rclone.conf*
+*.dump
+*.parcial
+backups/
+comprovantes/
+# Lixo
+__pycache__/
+*.pyc
+.DS_Store
+
+# numeros do app na Meta
+scripts/config.sh

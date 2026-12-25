@@ -1,0 +1,6 @@
+fastapi==0.168.4
+uvicorn==0.54.0
+httpx==0.29.0
+psycopg[binary,pool]==3.3.11
+pillow==13.0.0
+tzdata

@@ -1,0 +1,41 @@
+services:
+  bot:
+    build: ./bot
+    image: fazenda-bot
+    restart: unless-stopped
+    user: "${BOT_USUARIO}"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      BANCO: "host=postgres port=5432 dbname=fazenda user=bot password=${BOT_DB_PASSWORD}"
+      IA_CHAVE: ${IA_CHAVE}
+      IA_URL: ${IA_URL}
+      IA_MODELO: ${IA_MODELO}
+      IA_CABECALHO: ${IA_CABECALHO}
+      IA_EMPRESA: ${IA_EMPRESA}
+      WHATSAPP_TOKEN: ${WHATSAPP_TOKEN}
+      WHATSAPP_NUMERO_ID: ${WHATSAPP_NUMERO_ID}
+      META_APP_SECRET: ${META_APP_SECRET}
+      WEBHOOK_SENHA: ${WEBHOOK_SENHA}
+      TZ: America/Sao_Paulo
+    volumes:
+      - ./comprovantes:/comprovantes
+    ports:
+      - "127.0.0.1:8000:8000"
+    logging: &registro
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # Painel para o Wi-Fi da fazenda, so para ver. Fica desligado ate rodar scripts/ligar_wifi.sh
+  wifi:
+    image: nginx:stable-alpine
+    restart: unless-stopped
+    profiles: ["wifi"]
+    volumes:
+      - ./wifi/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    ports:
+      - "80:8080"
+    logging: *registro

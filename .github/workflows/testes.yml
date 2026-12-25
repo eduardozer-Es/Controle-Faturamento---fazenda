@@ -1,0 +1,15 @@
+name: testes
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  conversas:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -r bot/requirements.txt
+      - run: sudo apt-get install -y postgresql && sudo systemctl stop postgresql
+      - run: sudo env "PATH=$PATH" bash testes/testar.sh
