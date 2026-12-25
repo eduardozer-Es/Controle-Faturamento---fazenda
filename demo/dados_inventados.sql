@@ -36,4 +36,13 @@ SELECT make_date(2026, m, dia), round((valor * (0.85 + ((m * 37 + valor::int + d
   LEFT JOIN atividades a ON a.nome = ativ
   JOIN LATERAL (SELECT id FROM pessoas WHERE nome = quem  ORDER BY id LIMIT 1) q ON true
   LEFT JOIN LATERAL (SELECT id FROM pessoas WHERE nome = benef ORDER BY id LIMIT 1) b ON true;
+-- Preco do cafe INVENTADO, nos dias uteis dos ultimos 90 dias (o de verdade vem do CCCV, pelo bot)
+INSERT INTO cotacao_cafe (dia, conilon, arabica_dura)
+SELECT d::date,
+       round((812 + 34 * sin(n / 11.0) + 9 * sin(n * 1.7) + n * 0.25)::numeric),
+       round((1540 + 72 * sin(n / 14.0 + 1) + 14 * sin(n * 2.3) + n * 0.9)::numeric)
+  FROM (SELECT d, row_number() OVER (ORDER BY d) AS n
+          FROM generate_series(current_date - 89, current_date, interval '1 day') AS g(d)
+         WHERE extract(isodow FROM d) < 6) AS uteis
+ON CONFLICT (dia) DO NOTHING;
 COMMIT;

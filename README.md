@@ -1,6 +1,6 @@
 # Controle de Faturamento da Fazenda
 
-Controle financeiro de uma fazenda familiar pelo WhatsApp. A pessoa manda a foto do comprovante ou escreve "paguei 350 de diesel no pix"; uma IA lê e organiza os dados; o bot mostra o que entendeu e **só salva depois da confirmação**. Os resultados aparecem em um painel por atividade (café, cacau e gado), por categoria e por pessoa.
+Controle financeiro de uma fazenda familiar pelo WhatsApp. A pessoa manda a foto do comprovante, um áudio ou escreve "paguei 350 de diesel no pix"; uma IA lê e organiza os dados; o bot mostra o que entendeu e **só salva depois da confirmação**. Os resultados aparecem em um painel por atividade (café, cacau e gado), por categoria e por pessoa. Todo dia, o bot também coleta o preço do café e manda para a família.
 
 Está instalado em uma fazenda de verdade, em um PC simples dentro da propriedade, em fase de teste com a família. Os nomes, valores e imagens daqui são inventados.
 
@@ -15,16 +15,21 @@ Quem está na lavoura não vai abrir uma planilha para anotar um gasto. A entrad
 
 ```mermaid
 flowchart LR
-    P([Pessoa]) <-->|foto ou texto| W[WhatsApp Cloud API]
+    P([Pessoa]) <-->|foto, áudio ou texto| W[WhatsApp Cloud API]
     W -->|webhook assinado| T[Tailscale Funnel]
     T --> B[Bot em Python]
     B <-->|leitura estruturada| C[Modelo de IA com visão]
+    B <-->|áudio vira texto no próprio servidor| V[faster-whisper]
+    S[Site do CCCV] -->|preço do café, todo dia| B
     B --> D[(PostgreSQL)]
     D --> M[Metabase]
     M --> L([Painel no Wi-Fi, só leitura])
 ```
 
-![Painel com resumo, evolução mensal, gastos por categoria, resultado por atividade e retiradas](docs/painel.png)
+![Três conversas com o bot: áudio transcrito, preço do café e apagar escolhendo na lista](docs/conversa2.png)
+<sub>Também uma ilustração. Os preços do café aqui são inventados.</sub>
+
+![Painel com resumo, evolução mensal, preço do café, gastos por categoria, resultado por atividade e retiradas](docs/painel.png)
 <sub>Reprodução do painel com os dados de <code>demo/dados_inventados.sql</code>. O real é montado no Metabase por <code>painel/montar_painel.py</code>.</sub>
 
 ## Decisões que fizeram diferença
@@ -34,16 +39,18 @@ flowchart LR
 - **Aguenta queda de luz e de internet.** Cada mensagem vai para uma fila no Postgres antes de ser processada. Se o PC desligar no meio, o bot retoma de onde parou, sem duplicar.
 - **Barra repetidos em três níveis:** mesma mensagem reenviada, mesma foto (SHA-256) e lançamento parecido (valor, data e fornecedor).
 - **Cada parte só faz o que precisa.** O usuário do bot no banco não consegue apagar nem alterar valores, o do painel só lê, e o registro de ações só aceita linhas novas.
+- **A coleta não inventa número.** O preço do café vem da página do Centro do Comércio de Café de Vitória. O bot confere o mês, as colunas e a faixa de valores, e grava um preço por dia, sem duplicar. Se a página mudar de formato, ele continua mostrando o último preço, com a data, e o comando `/cafe` mostra o erro para quem administra.
+- **O áudio não sai do servidor.** A transcrição roda localmente, em um processo separado: se o modelo travar, o bot continua respondendo. O arquivo de voz não é guardado.
 - **Poucas portas abertas.** Só o bot fica público, e recusa aviso sem a assinatura HMAC da Meta. O painel abre pela VPN ou, no Wi-Fi, por uma entrada que só permite leitura.
 - **Barato.** Uma mensagem de texto custa cerca de US$ 0,0004 de IA, e o servidor é um PC que já existia.
 
 ## Tecnologias
 
-Python 3.13 (FastAPI, psycopg), PostgreSQL 17, Metabase, Docker Compose, WhatsApp Cloud API, API de LLM com visão e saída estruturada, Tailscale, nginx, rclone e Bash.
+Python 3.13 (FastAPI, psycopg, faster-whisper), PostgreSQL 17, Metabase, Docker Compose, WhatsApp Cloud API, API de LLM com visão e saída estruturada, Tailscale, nginx, rclone e Bash.
 
 ## Testes
 
-`testes/` sobe um Postgres temporário e simula conversas inteiras contra versões de mentira do WhatsApp e da IA. São 72 verificações: correção, venda, categoria nova com aprovação, comprovante repetido, queda de luz no meio, serviço fora do ar e permissões do banco.
+`testes/` sobe um Postgres temporário e simula conversas inteiras contra versões de mentira do WhatsApp, da IA, do modelo de voz e do site de preços. São 143 verificações: correção, venda, categoria nova com aprovação, comprovante repetido, áudio, preço do café em feriado e fim de semana, queda de luz no meio, serviço fora do ar e permissões do banco.
 
 ```bash
 pip install -r bot/requirements.txt     # precisa também do PostgreSQL 16 ou mais novo
@@ -59,7 +66,7 @@ sudo env "PATH=$PATH" bash testes/testar.sh
 | `painel/` | Cria o painel no Metabase pela API |
 | `scripts/` | Instalação, atualização com volta de versão e cópia de segurança |
 | `wifi/` | Entrada só de leitura do painel |
-| `demo/` | Um ano de lançamentos inventados |
+| `demo/` | Um ano de lançamentos e 90 dias de preço do café, tudo inventado |
 | `testes/` | Conversas simuladas |
 
 ## Rodar no seu servidor
@@ -77,6 +84,6 @@ As chaves ficam só no servidor, em `~/fazenda/.env`, fora do repositório.
 
 ## Limites de hoje
 
-- Não entende áudio; o bot sugere usar o ditado do teclado.
+- O áudio é recente: falta medir quanto o modelo de voz acerta com a fala da família no dia a dia.
 - Não responde perguntas como "quanto gastei de adubo?". Isso está no painel.
 - A conciliação com o extrato do banco já existe no Postgres, mas ainda não tem importação automática.

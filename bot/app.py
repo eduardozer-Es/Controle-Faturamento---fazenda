@@ -1,6 +1,6 @@
 """Bot do Projeto Faturamento.
 
-Recebe gastos e vendas pelo WhatsApp (texto, foto ou PDF), entende com um modelo de IA,
+Recebe gastos e vendas pelo WhatsApp (texto, áudio, foto ou PDF), entende com um modelo de IA,
 pede confirmacao e so entao grava no Postgres.
 """
 import base64
