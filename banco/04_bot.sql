@@ -75,16 +75,54 @@ CREATE TABLE IF NOT EXISTS sistema_estado (
     quando  timestamptz NOT NULL DEFAULT now()
 );
 
+-- Preco do cafe (saca de 60 kg), lido da pagina do Centro do Comercio de Cafe de Vitoria (CCCV)
+CREATE TABLE IF NOT EXISTS cotacao_cafe (
+    dia           date PRIMARY KEY,
+    conilon       numeric(10,2),
+    arabica_dura  numeric(10,2),
+    arabica_rio   numeric(10,2),
+    visto_em      timestamptz NOT NULL DEFAULT now()   -- quando o bot viu este preco pela primeira vez
+);
+-- Uma linha por tipo e dia, ja com o preco anterior ao lado. "Arabica" e o de bebida dura; o rio fica guardado, mas nao aparece
+CREATE OR REPLACE VIEW vw_cotacao_cafe AS
+SELECT t.ordem, t.tipo, c.dia, t.preco, lag(t.preco) OVER w AS preco_anterior, lag(c.dia) OVER w AS dia_anterior
+  FROM cotacao_cafe c
+ CROSS JOIN LATERAL (VALUES (1, 'Conilon', c.conilon), (2, 'Arábica', c.arabica_dura)) AS t (ordem, tipo, preco)
+ WHERE t.preco IS NOT NULL
+WINDOW w AS (PARTITION BY t.tipo ORDER BY c.dia);
+GRANT SELECT ON vw_cotacao_cafe TO leitura;
+
+-- Aviso do dia: quem ja recebeu, e os dias em que ele ja saiu (para nunca mandar duas vezes)
+CREATE TABLE IF NOT EXISTS cotacao_envios (
+    pessoa_id  int NOT NULL REFERENCES pessoas(id),
+    dia        date NOT NULL,
+    PRIMARY KEY (pessoa_id, dia)
+);
+CREATE TABLE IF NOT EXISTS cotacao_rodadas (
+    dia        date PRIMARY KEY,
+    preco_de   date NOT NULL
+);
+ALTER TABLE pessoas ADD COLUMN IF NOT EXISTS recebe_cafe boolean NOT NULL DEFAULT true;
+
+-- Ajustes que quem administra muda pelo WhatsApp (hoje, so a hora do aviso do cafe)
+CREATE TABLE IF NOT EXISTS bot_config (
+    chave   text PRIMARY KEY,
+    valor   text NOT NULL,
+    quando  timestamptz NOT NULL DEFAULT now()
+);
+
 -- O bot le e insere, mas nao apaga nada
 GRANT USAGE ON SCHEMA public TO bot;
 GRANT SELECT ON pessoas, categorias, safras, atividades, contas, lancamentos, vendas_cafe, vendas_outras TO bot;
 GRANT INSERT ON pessoas, categorias, safras, lancamentos, vendas_cafe, vendas_outras TO bot;
 GRANT UPDATE (status) ON lancamentos TO bot;
 GRANT UPDATE (ativo) ON categorias TO bot;
-GRANT UPDATE (whatsapp, ativo) ON pessoas TO bot;
+GRANT UPDATE (whatsapp, ativo, recebe_cafe) ON pessoas TO bot;
 GRANT SELECT, INSERT, UPDATE ON bot_mensagens, bot_rascunhos TO bot;
 GRANT SELECT, INSERT ON bot_log TO bot;
-GRANT SELECT ON sistema_estado TO bot;
+GRANT SELECT ON sistema_estado, vw_cotacao_cafe TO bot;
+GRANT SELECT, INSERT, UPDATE ON cotacao_cafe, bot_config TO bot;
+GRANT SELECT, INSERT ON cotacao_envios, cotacao_rodadas TO bot;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO bot;
 
 -- quem administra: nome e numero vem do .env (ADMIN_NOME e ADMIN_NUMERO), nunca daqui

@@ -21,6 +21,7 @@ PASTA, PAINEL = "Fazenda", "Painel da fazenda"
 FILTRO = "f4ze7da1"  # identificador do filtro de periodo
 # cada coisa tem sempre a mesma cor, em todos os graficos (conferidas para daltonismo, tela clara e escura)
 ENTROU, GASTOS, RETIRADAS = "#338ced", "#e76624", "#00a888"
+CONILON, ARABICA = "#d28e05", "#7a5fe0"
 REAL = {"number_style": "currency", "currency": "BRL", "currency_style": "symbol", "number_separators": ",.", "decimals": 2}
 SEM_CENTAVO = {**REAL, "decimals": 0}
 
@@ -66,13 +67,25 @@ SELECT nome AS "Resumo", total AS "Total" FROM (
  GROUP BY m ORDER BY m""",
         "ver": barras("Mês", {"Entrou": ENTROU, "Gastos": GASTOS, "Retiradas": RETIRADAS},
                       **{"graph.x_axis.scale": "ordinal", "graph.show_values": False})}),
-    ((6, 0, 12, 8), {
+    ((6, 0, 8, 6), {
+        "nome": "Preço do café", "sobre": "Saca de 60 kg. Fonte: CCCV, de Vitória. Não muda com o filtro de período.", "tipo": "table", "filtro": False,
+        "sql": """SELECT tipo AS "Café", preco AS "Preço", preco - preco_anterior AS "Mudou", dia AS "Dia"
+  FROM vw_cotacao_cafe v WHERE dia = (SELECT max(dia) FROM vw_cotacao_cafe WHERE tipo = v.tipo) ORDER BY ordem""",
+        "ver": colunas(Preço=REAL, Mudou=REAL, Dia={"date_style": "D/M/YYYY"})}),
+    ((6, 8, 16, 6), {
+        "nome": "Café nos últimos 90 dias", "sobre": "Preço da saca de 60 kg em cada dia. Não muda com o filtro de período.", "tipo": "line", "filtro": False,
+        "sql": """SELECT dia AS "Dia", max(preco) FILTER (WHERE tipo = 'Conilon') AS "Conilon",
+       max(preco) FILTER (WHERE tipo = 'Arábica') AS "Arábica"
+  FROM vw_cotacao_cafe WHERE dia > current_date - 90 GROUP BY 1 ORDER BY 1""",
+        "ver": barras("Dia", {"Conilon": CONILON, "Arábica": ARABICA},
+                      **{"graph.x_axis.scale": "timeseries", "graph.show_values": False, "graph.y_axis.unpin_from_zero": True})}),
+    ((12, 0, 12, 8), {
         "nome": "Gastos por categoria", "tipo": "row", "filtro": True,
         "sql": """SELECT categoria AS "Categoria", SUM(valor) AS "Gastos"
   FROM vw_lancamentos WHERE grupo IN ('custeio', 'investimento') AND {{periodo}}
  GROUP BY 1 ORDER BY 2 DESC LIMIT 15""",
         "ver": barras("Categoria", {"Gastos": GASTOS}, **{"graph.show_values": True})}),
-    ((6, 12, 12, 8), {
+    ((12, 12, 12, 8), {
         "nome": "Resultado por atividade", "sobre": "Geral é o que serve à fazenda toda. Retiradas não entram aqui.",
         "tipo": "bar", "filtro": True,
         "sql": """SELECT atividade AS "Atividade",
@@ -82,19 +95,19 @@ SELECT nome AS "Resumo", total AS "Total" FROM (
  GROUP BY 1 ORDER BY 1""",
         "ver": barras("Atividade", {"Entrou": ENTROU, "Gastos": GASTOS},
                       **{"graph.x_axis.scale": "ordinal", "graph.show_values": True})}),
-    ((14, 0, 12, 6), {
+    ((20, 0, 12, 6), {
         "nome": "Retiradas por pessoa", "sobre": "Casa são os gastos da casa: mercado, farmácia etc.", "tipo": "row", "filtro": True,
         "sql": """SELECT beneficiario AS "Pessoa", SUM(valor) AS "Retiradas"
   FROM vw_lancamentos WHERE grupo = 'retirada' AND {{periodo}}
  GROUP BY 1 ORDER BY 2 DESC""",
         "ver": barras("Pessoa", {"Retiradas": RETIRADAS}, **{"graph.show_values": True})}),
-    ((14, 12, 12, 6), {
+    ((20, 12, 12, 6), {
         "nome": "Esperando confirmação", "sobre": "Alguém mandou para o bot e não tocou em Confirmar. Ainda não entrou nas contas.",
         "tipo": "table", "filtro": False,
         "sql": """SELECT criado_em::date AS "Data", pessoa AS "Quem mandou", valor AS "Valor", descricao AS "O que foi"
   FROM vw_aguardando_confirmacao ORDER BY criado_em DESC LIMIT 100""",
         "ver": colunas(Valor=REAL, Data={"date_style": "D/M/YYYY"})}),
-    ((20, 0, 24, 10), {
+    ((26, 0, 24, 10), {
         "nome": "Últimos lançamentos", "tipo": "table", "filtro": True,
         "sql": """SELECT data AS "Data", valor_com_sinal AS "Valor", categoria AS "Categoria", descricao AS "O que foi",
        lancado_por AS "Quem mandou", beneficiario AS "Retirada de", contraparte AS "Loja ou comprador",

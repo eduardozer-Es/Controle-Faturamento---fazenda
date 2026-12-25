@@ -1,10 +1,10 @@
-import hashlib, hmac, json, os, subprocess, sys, tempfile, time, httpx, psycopg
+import hashlib, hmac, json, os, re, subprocess, sys, tempfile, time, httpx, psycopg
 from psycopg.rows import dict_row
 AQUI = os.path.dirname(os.path.abspath(__file__))
 pasta = tempfile.mkdtemp()
 env = {**os.environ, "BANCO": "host=127.0.0.1 port=5544 dbname=fazenda user=bot", "WHATSAPP_TOKEN": "TOKEN", "WHATSAPP_NUMERO_ID": "149",
        "META_APP_SECRET": "segredo", "WEBHOOK_SENHA": "senha", "IA_CHAVE": "k", "IA_MODELO": "modelo-de-teste", "IA_CABECALHO": "versao-da-api: 1", "IA_EMPRESA": "Empresa de IA", "IA_URL": "http://127.0.0.1:9100",
-       "GRAPH_URL": "http://127.0.0.1:9100/graph", "PASTA_COMPROVANTES": pasta, "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}
+       "GRAPH_URL": "http://127.0.0.1:9100/graph", "PASTA_COMPROVANTES": pasta, "COTACAO_URL": "http://127.0.0.1:9100/cccv", "RELOGIO": "0", "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}
 os.environ.update(NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
 logf = open("/tmp/bot.log", "w")
 def sobe():
@@ -145,14 +145,110 @@ try:
     ctl(ia=[], intencao="conversa"); texto("e ai", de=JOAO); ok("so quem administra recebe o aviso", "parou" not in corpo(ultimas()[0]))
     texto("oi"); c = corpo(ultimas()[0]); print(c, "\n"); ok("avisa backup parado", "parou" in c and "⚠️ No Google Drive" in c and "✅ No servidor" in c and "sem internet" in c)
     n = len(ctl()["enviadas"]); texto("oi"); ok("avisa so uma vez por dia", len(ctl()["enviadas"]) == n + 1)
+    # ---------------- preco do cafe
+    from datetime import date, datetime, timedelta
+    os.environ.update(env); sys.path.insert(0, os.path.join(AQUI, "..", "bot")); sys.dont_write_bytecode = True
+    import app as A, falsos as F
+    A.banco.open(wait=True); LI = lambda html, h: A.ler_pagina(html, h)
+    dias = {"22": ["1.539,00", "1.104,00", "800,00"], "23": ["1.594,00", "1.147,00", "806,00"], "24": ["1.605,00", "1.147,00", "804,50"], "30": ["9.999,00"] * 3}
+    P = LI(F.pagina_cccv("Dezembro de 2026", dias), date(2026, 12, 25))
+    ok("le a pagina", P == {date(2026, 12, 22): dict(conilon=800, arabica_dura=1539, arabica_rio=1104), date(2026, 12, 23): dict(conilon=806, arabica_dura=1594, arabica_rio=1147),
+       date(2026, 12, 24): dict(conilon=A.Decimal("804.5"), arabica_dura=1605, arabica_rio=1147)}, P)
+    ok("mes novo ainda vazio", LI(F.pagina_cccv("Março de 2027", {}), date(2027, 3, 1)) == {})
+    ok("preco absurdo e asterisco ficam de fora", LI(F.pagina_cccv("Abril de 2027", {"1": ["(*)", "15,00", "900,00"]}), date(2027, 4, 2)) == {date(2027, 4, 1): dict(conilon=900)})
+    duas = F.CABECA + "<td>Bica corrida, tipo 7/8, safra nova</td>"
+    ok("duas safras: vale a ultima coluna com preco", LI(F.pagina_cccv("Maio de 2027", {"3": ["1.000,00", "900,00", "700,00", "710,00"], "4": ["1.000,00", "900,00", "700,00", "-"]}, duas), date(2027, 5, 5)) ==
+       {date(2027, 5, 3): dict(conilon=710, arabica_dura=1000, arabica_rio=900), date(2027, 5, 4): dict(conilon=700, arabica_dura=1000, arabica_rio=900)})
+    for nome, h in (("sem tabela", "<html>em manutencao</html>"), ("sem conilon", F.pagina_cccv("Maio de 2027", {}, "<td>Bebida dura</td><td>Bebida rio</td>"))):
+        try: LI(h, date(2027, 5, 5)); ok("pagina mudada da erro: " + nome, False)
+        except ValueError: ok("pagina mudada da erro: " + nome, True)
+    ok("reconhece quem pede o preco", all(map(A.pediu_cafe, ("café", "Café?", "CAFE", "cotação", "cotação do café", "quanto tá o café hoje?", "Qual o preço do conilon", "como está o arábica", "preço do café hoje"))))
+    errados = [t for t in ("vendi 10 sacas de café a 900", "paguei o café hoje", "comprei café hoje", "adubo do café", "quanto gastei com café", "pago café", "café 50", "recebi do café hoje", "quanto recebi de café") if A.pediu_cafe(t)]
+    ok("nao confunde com lancamento", not errados, errados)
+
+    # conversa
+    n = len(ctl()["pedidos"]); texto("café"); ok("site fora do ar e nada guardado", "Não consegui ver" in corpo(ultimas()[0]))
+    with A.banco.connection() as con:
+        q("INSERT INTO cotacao_cafe VALUES ('2026-12-23',806,1594,1147),('2026-12-24',804.5,1605,1147) RETURNING 1")
+        c = A.texto_cafe(con, date(2026, 12, 24), date(2026, 12, 24)); print(c, "\n")
+        ok("mensagem com subiu, caiu e igual", "Preço do café hoje, 24/12" in c and "Conilon:* R$ 804,50 ⬇️ caiu R$ 1,50" in c and "*Arábica:* R$ 1.605 ⬆️ subiu R$ 11" in c and "dura" not in c and "rio" not in c and "comparado com 23/12" in c)
+        q("INSERT INTO cotacao_cafe VALUES ('2026-12-25',804.5,1605,1147) RETURNING 1"); ok("preco igual ao do dia anterior", A.texto_cafe(con, date(2026, 12, 25), date(2026, 12, 25)).count("➡️ igual") == 2); q("DELETE FROM cotacao_cafe WHERE dia='2026-12-25' RETURNING 1")
+        ok("preco velho nao diz que e de hoje", "Último preço do café, 24/12" in A.texto_cafe(con, date(2026, 12, 24), date(2026, 12, 25)))
+    texto("Quanto tá o café hoje?"); ok("responde cafe sem gastar com a IA", "Conilon" in corpo(ultimas()[0]) and len(ctl()["pedidos"]) == n)
+    ctl(ia=[dict(descricao="Frete", valor=33, data=hoje, categoria="Frete")]); texto("33 frete"); toca(ultimas()[0], 1)
+    ctl(ia=[dict(descricao="Frete", valor=33, data=hoje, categoria="Frete", atividade="Café")]); texto("café"); e = ultimas()[0]; ok("no meio de uma correcao, cafe e a atividade", "Café" in corpo(e) and botao(e, 0)["title"] == "Confirmar"); toca(e, 2)
+
+    with A.banco.connection() as con: ok("sem mexer em nada, o aviso e as 11h", A.hora_do_aviso(con) == A.Hora(11))
+    q("INSERT INTO bot_config VALUES ('cafe_hora','17:30') RETURNING 1")
+    # aviso do dia. Uma semana inventada: seg 11/01/2027 ... sex 15/01/2027
+    S = A.FUSO; quando = lambda d, h, m=0, s=0: datetime(2027, 1, d, h, m, s, tzinfo=S)
+    MARIA, LIA = "5527922223333", "5527933334444"
+    q("INSERT INTO pessoas (nome, whatsapp) VALUES ('Maria',%s),('Lia',%s) RETURNING 1", MARIA, LIA)
+    q("UPDATE bot_mensagens SET conteudo = conteudo || '{\"timestamp\":\"1000\"}' RETURNING 1")
+    def falou(num, t): q("INSERT INTO bot_mensagens (wamid,pessoa_id,de,conteudo,estado) SELECT %s,id,%s,%s,'ok' FROM pessoas WHERE whatsapp=%s RETURNING 1", f"w{num}{t}", num, json.dumps({"timestamp": str(int(t.timestamp()))}), num)
+    def passa(t):
+        """O relogio batendo as t; devolve quem recebeu."""
+        ctl(limpar=1)
+        with A.banco.connection() as con: A.aviso_cafe(con, t)
+        return sorted(x["to"] for x in ctl()["enviadas"])
+    def site(**dd): A.ultima_leitura["quando"] = 0; ctl(cccv={"mes": "Janeiro de 2027", "dias": {k[1:]: v for k, v in dd.items()}})
+    a, b2, c2 = ["1.600,00", "1.100,00", "800,00"], ["1.610,00", "1.110,00", "810,00"], ["1.620,00", "1.120,00", "820,00"]
+    site(d11=a); falou(ANA, quando(11, 8)); falou(JOAO, quando(11, 17, 5)); falou(MARIA, quando(10, 9))
+    ok("antes da hora ninguem recebe", passa(quando(11, 17, 0)) == [] and passa(quando(11, 17, 29)) == [])
+    ok("na hora, so quem falou em 24 horas", passa(quando(11, 17, 30)) == sorted([ANA, JOAO])); e = ultimas()[0]
+    ok("aviso com botao e como parar", botao(e, 0) == {"id": "cafe:1", "title": "Quero amanhã"} and "parar café" in e["interactive"]["footer"]["text"] and "11/01" in corpo(e))
+    falou(MARIA, quando(11, 17, 40)); ok("nao manda duas vezes, nem para quem chega depois", passa(quando(11, 17, 31)) == [] and passa(quando(11, 18, 0)) == [])
+    # terca: Ana tocou 20 segundos depois de receber; o preco ja saiu
+    falou(ANA, quando(11, 17, 30, 20)); site(d11=a, d12=b2)
+    ok("quem tocou logo recebe antes de a janela fechar", passa(quando(12, 17, 28)) == [] and passa(quando(12, 17, 29, 30)) == [ANA] and passa(quando(12, 17, 29, 50)) == [])
+    ok("os outros recebem na hora certa, sem repetir", passa(quando(12, 17, 30)) == [MARIA] and "Preço do café hoje, 12/01" in corpo(ultimas()[0]))
+    # quarta: WhatsApp fora do ar; o preco novo sai antes de ele voltar
+    for x in (ANA, JOAO, MARIA): falou(x, quando(13, 9))
+    A.time.sleep = lambda s: None; ctl(graph=503); ok("WhatsApp fora do ar: ninguem recebe", passa(quando(13, 17, 30)) == [] and not q("SELECT 1 FROM cotacao_envios WHERE dia='2027-01-13'"))
+    l0 = ctl()["lidas"]; passa(quando(13, 17, 31)); ok("nao fica batendo no site", ctl()["lidas"] == l0)
+    ctl(graph=0); site(d11=a, d12=b2, d13=c2); ok("voltou: todos recebem, o preco mais novo", passa(quando(13, 18, 11)) == sorted([ANA, JOAO, MARIA]) and "R$ 820" in corpo(ultimas()[0]))
+    # quinta, feriado: sem preco novo, repete o ultimo; site fora do ar tambem
+    for x in (ANA, JOAO, MARIA): falou(x, quando(14, 9))
+    ctl(cccv={"bruto": "fora do ar"}); A.ultima_leitura["quando"] = 0
+    ok("feriado: repete o ultimo preco, com a data", passa(quando(14, 17, 30)) == sorted([ANA, JOAO, MARIA]) and "Último preço do café, 13/01" in corpo(ultimas()[0]))
+    # sexta: Maria pediu para parar; Joao trocou de numero; Lia nunca escreveu
+    texto("Parar o café", de=MARIA); ok("parar cafe", "não mando mais" in corpo(ultimas()[0]) and not q("SELECT recebe_cafe FROM pessoas WHERE nome='Maria'")[0]["recebe_cafe"])
+    for x in (ANA, JOAO, MARIA): falou(x, quando(15, 9))
+    q("UPDATE pessoas SET whatsapp='5527944445555' WHERE nome='João' RETURNING 1"); site(d13=c2, d15=b2)
+    ok("sexta: nem quem parou, nem numero trocado", passa(quando(15, 17, 30)) == [ANA] and botao(ultimas()[0], 0)["title"] == "Quero amanhã")
+    q("UPDATE pessoas SET whatsapp=%s WHERE nome='João' RETURNING 1", JOAO)
+    falou(ANA, quando(16, 9)); ok("sabado: repete o de sexta", passa(quando(16, 17, 30)) == [ANA] and "Último preço do café, 15/01" in corpo(ultimas()[0]))
+    falou(ANA, quando(17, 20)); ok("PC desligado na hora: mais de 4 horas depois, nao manda", passa(quando(17, 21, 31)) == [])
+    texto("voltar café", de=MARIA); ok("voltar cafe", "todo dia, às 17h30" in corpo(ultimas()[0]) and q("SELECT recebe_cafe FROM pessoas WHERE nome='Maria'")[0]["recebe_cafe"])
+    texto("/cafe 11:00"); c = corpo(ultimas()[0]); print(c, "\n"); ok("muda a hora", "todo dia às 11h" in c and q("SELECT 1 FROM bot_log WHERE acao='mudou a hora do café' AND detalhe='11:00'"))
+    texto("/cafe 25:00"); ok("hora errada nao muda", "Escreva a hora" in corpo(ultimas()[0]) and q("SELECT valor FROM bot_config")[0]["valor"] == "11:00")
+    falou(ANA, quando(20, 8)); site(d18=c2, d20=a); ctl(graph=400); passa(quando(20, 11, 0)); ctl(graph=0); ok("Meta recusou: nao insiste no mesmo dia", passa(quando(20, 11, 1)) == [])
+    # semana inteira as 11h: Ana toca no botao 15 segundos depois de receber, todo dia
+    q("UPDATE bot_mensagens SET conteudo = conteudo || '{\"timestamp\":\"1000\"}' RETURNING 1")
+    q("DELETE FROM cotacao_cafe WHERE dia > '2027-01-13' RETURNING 1"); q("INSERT INTO cotacao_cafe (dia,conilon) VALUES ('2027-01-15',800),('2027-01-22',801) RETURNING 1")
+    falou(ANA, quando(23, 9)); foi = []
+    for d in range(23, 32):  # sabado a domingo da outra semana, com feriado na quarta 27
+        t = quando(d, 10, 25)
+        while t < quando(d, 11, 10):
+            if passa(t) == [ANA]: foi.append((d, f"{t:%H:%M}", re.search(r", (\d\d/\d\d)", corpo(ultimas()[0]))[1])); falou(ANA, t + timedelta(seconds=15))
+            t += timedelta(seconds=20)
+        if d in (25, 26, 28, 29): q("INSERT INTO cotacao_cafe (dia,conilon) VALUES (%s,%s) RETURNING 1", date(2027, 1, d), 800 + d)  # sai a tarde
+    print(foi); ok("nove dias seguidos: um aviso por dia, sempre com o ultimo preco", [(d, p) for d, _, p in foi] == [(23, "22/01"), (24, "22/01"), (25, "22/01"), (26, "25/01"), (27, "26/01"), (28, "26/01"), (29, "28/01"), (30, "29/01"), (31, "29/01")] and all("10:45" <= h <= "11:00" for _, h, _ in foi), foi)
+    ctl(ia=[], intencao="conversa"); texto("/cafe 6:00", de=JOAO); ok("so quem administra muda a hora", q("SELECT valor FROM bot_config")[0]["valor"] == "11:00")
+    ctl(cccv={"bruto": "<html>novo site</html>"}); A.ultima_leitura["quando"] = 0
+    with A.banco.connection() as con: A.atualizar_precos(con, date(2027, 1, 20)); n = q("SELECT count(*) n FROM cotacao_cafe")[0]["n"]
+    ok("site mudou: guarda o erro e nao perde o que tinha", "mudou" in A.ultima_leitura["erro"] and n >= 8)
+    q("INSERT INTO cotacao_cafe (dia, conilon, visto_em) VALUES ('2027-02-01', 805, '2027-02-01 16:41-03') RETURNING 1")
+    texto("/cafe"); ok("mostra a hora em que o preco apareceu", "01/02, apareceu às 16:41" in corpo(ultimas()[0])); print(corpo(ultimas()[0]), "\n"); manda(ANA, "interactive", {"type": "button_reply", "button_reply": {"id": "cafe:1", "title": "Quero amanhã"}}); ok("tocar em Quero amanha", corpo(ultimas()[0]) == "👍")
+    A.banco.close()
     # permissoes
     bot = psycopg.connect("host=127.0.0.1 port=5544 dbname=fazenda user=bot", autocommit=True)
-    for s in ("DELETE FROM lancamentos", "UPDATE lancamentos SET valor=1", "UPDATE pessoas SET admin=true", "DELETE FROM bot_log", "UPDATE bot_log SET nome='x'", "DROP TABLE lancamentos"):
+    for s in ("DELETE FROM lancamentos", "UPDATE lancamentos SET valor=1", "UPDATE pessoas SET admin=true", "DELETE FROM bot_log", "DELETE FROM cotacao_cafe", "UPDATE bot_log SET nome='x'", "DROP TABLE lancamentos"):
         try: bot.execute(s); ok("bot nao pode: " + s, False)
         except psycopg.errors.InsufficientPrivilege: ok("bot nao pode: " + s, True)
     try: psycopg.connect("host=127.0.0.1 port=5544 dbname=fazenda user=leitura").execute("SELECT * FROM bot_log"); ok("painel nao ve o registro", False)
     except psycopg.errors.InsufficientPrivilege: ok("painel nao ve o registro", True)
-    lt = psycopg.connect("host=127.0.0.1 port=5544 dbname=fazenda user=leitura", autocommit=True); ok("painel ve o que falta confirmar", lt.execute("SELECT count(*) FROM vw_aguardando_confirmacao").fetchone()[0] >= 2)
+    lt = psycopg.connect("host=127.0.0.1 port=5544 dbname=fazenda user=leitura", autocommit=True); ok("painel ve o preco do cafe", lt.execute("SELECT count(*) FROM vw_cotacao_cafe").fetchone()[0] > 5); ok("painel ve o que falta confirmar", lt.execute("SELECT count(*) FROM vw_aguardando_confirmacao").fetchone()[0] >= 2)
 finally:
     b.kill(); f.kill()
 print(f"\n{len(erros)} falhas", erros); print(open("/tmp/bot.log").read()[-1800:])

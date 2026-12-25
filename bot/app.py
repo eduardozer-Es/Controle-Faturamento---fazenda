@@ -14,9 +14,12 @@ import re
 import sys
 import threading
 import time
+import unicodedata
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta
+from datetime import time as Hora
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from html.parser import HTMLParser
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -37,6 +40,7 @@ IA_URL = os.getenv("IA_URL", "")
 IA_EMPRESA = os.getenv("IA_EMPRESA", "")
 IA_CABECALHO = dict([os.environ["IA_CABECALHO"].split(": ", 1)]) if ": " in os.getenv("IA_CABECALHO", "") else {}
 GRAPH_URL = os.getenv("GRAPH_URL", "https://graph.facebook.com/v24.0")
+COTACAO_URL = os.getenv("COTACAO_URL", "https://www.cccv.org.br/cotacao/")
 PASTA = Path(os.getenv("PASTA_COMPROVANTES", "/comprovantes"))
 LIMITE_DIA = int(os.getenv("LIMITE_DIA", "150"))  # mensagens por pessoa por dia
 ANEXO_MAX = 15 * 1024 * 1024
@@ -85,6 +89,10 @@ def data_br(iso):
 
 def limpo(s, n):
     return re.sub(r"\s+", " ", str(s or "")).strip()[:n]
+
+
+def sem_acento(s):
+    return "".join(c for c in unicodedata.normalize("NFD", s) if not unicodedata.combining(c)).lower()
 
 
 def so_digitos(s):
@@ -137,9 +145,9 @@ def enviar_texto(para, texto):
     return enviar(para, {"type": "text", "text": {"body": texto[:4000]}})
 
 
-def enviar_botoes(para, texto, botoes):
+def enviar_botoes(para, texto, botoes, rodape=None):
     return enviar(para, {"type": "interactive", "interactive": {
-        "type": "button", "body": {"text": texto[:1024]},
+        "type": "button", "body": {"text": texto[:1024]}, **({"footer": {"text": rodape[:60]}} if rodape else {}),
         "action": {"buttons": [{"type": "reply", "reply": {"id": i, "title": t}} for i, t in botoes]}}})
 
 
@@ -386,7 +394,8 @@ AJUDA = ("Oi! Eu anoto os gastos e as vendas da fazenda.\n\n"
          "• vendi 10 sacas de café a 900\n"
          "• tirei 500 pra mim\n\n"
          "Eu mostro o que entendi e só salvo depois que você tocar em *Confirmar*.\n"
-         "Se salvou errado, escreva *apagar o último*.")
+         "Se salvou errado, escreva *apagar o último*.\n\n"
+         "Escreva *café* para ver o preço do dia.")
 AJUDA_ADMIN = ("\n\n*Para quem cuida do sistema:*\n"
                "/pessoas mostra quem está cadastrado\n"
                "/pessoa João 27999998888 libera alguém\n"
@@ -396,7 +405,9 @@ AJUDA_ADMIN = ("\n\n*Para quem cuida do sistema:*\n"
                "/log mostra quem fez o quê\n"
                "/log João, ou o número, filtra por pessoa\n"
                "/log retiradas mostra só as retiradas\n"
-               "/backup mostra quando foi a última cópia de segurança")
+               "/backup mostra quando foi a última cópia de segurança\n"
+               "/cafe mostra quem recebe o preço do café e a que horas\n"
+               "/cafe 11:00 muda a hora")
 NOMES_FORMA = {"cartao": "cartão", "transferencia": "transferência"}
 NOMES_UNID = {"saca": "sacas", "kg": "kg", "arroba": "arrobas", "cabeca": "cabeças"}
 SIM = {"sim", "ok", "confirmar", "confirma", "confirmado", "isso", "isso mesmo", "certo", "correto", "pode salvar"}
@@ -583,6 +594,8 @@ def pedir_aprovacao(con, rid):
 def clique(con, pessoa, m, botao, hoje):
     para = m["de"]
     acao, num, extra = (botao.split(":") + ["", ""])[:3]
+    if acao == "cafe":  # so o toque ja abre mais 24 horas no WhatsApp
+        return reagir(para, m["wamid"], "👍")
     if acao not in ("ok", "ed", "no", "ap", "re", "del", "fica", "de", "faz") or not num.isdigit():
         return
     if acao in ("del", "fica"):
@@ -715,7 +728,8 @@ def novo_lancamento(con, pessoa, m, texto, media_id, hoje):
     elif saida["intencao"] == "desfazer":
         desfazer(con, pessoa, para)
     elif saida["intencao"] == "pergunta":
-        enviar_texto(para, "Ainda não respondo perguntas por aqui. Os totais e gráficos estão no painel.")
+        enviar_texto(para, "Ainda não respondo perguntas por aqui. Os totais e gráficos estão no painel. "
+                           "Para o preço do café, escreva *café*.")
     elif media_id:
         enviar_texto(para, "Não achei nenhum pagamento nessa foto. Mande mais de perto ou escreva o valor e o que foi.")
     else:
@@ -799,6 +813,231 @@ def situacao_backup(con):
 avisado_backup = [None]  # dia do ultimo aviso, para nao repetir a cada mensagem
 
 
+# --------------------------------------------------------------------- preco do cafe
+
+MESES = ["janeiro", "fevereiro", "marco", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro",
+         "novembro", "dezembro"]
+TIPOS_CAFE = [("conilon", r"tipo 7"), ("arabica_dura", r"\bdura\b"), ("arabica_rio", r"\brio\b")]
+HORA_PADRAO = "11:00"   # de manha, para a familia lembrar de usar o bot
+DESISTE = timedelta(hours=4)  # se o PC ou a internet so voltar depois disso, naquele dia nao tem aviso
+JANELA = timedelta(hours=24)  # o WhatsApp so deixa mandar de graca para quem escreveu ha menos de 24 horas
+PEDE_CAFE = re.compile(r"\b(cafe|conilon|arabica)\b")
+PEDE_PRECO = re.compile(r"\b(cotac\w+|precos?|hoje|quanto (ta|esta|e)|como (ta|esta))\b")
+OUTRO_ASSUNTO = re.compile(r"\d|\b(pag|compr|vend|receb|gast|tir)")
+lendo_preco = threading.Lock()
+ultima_leitura = {"quando": 0.0, "ok": None, "erro": None}
+
+
+class Tabela(HTMLParser):
+    """Guarda as linhas da tabela (cada uma e uma lista de celulas) e o texto da pagina."""
+
+    def __init__(self):
+        super().__init__()
+        self.linhas, self.texto, self.na_celula = [], [], False
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "tr":
+            self.linhas.append([])
+        elif tag in ("td", "th") and self.linhas:
+            self.linhas[-1].append("")
+            self.na_celula = True
+
+    def handle_endtag(self, tag):
+        if tag in ("td", "th", "tr"):
+            self.na_celula = False
+
+    def handle_data(self, dado):
+        self.texto.append(dado)
+        if self.na_celula:
+            self.linhas[-1][-1] += dado
+
+
+def ler_pagina(html, hoje):
+    """Tira os precos da pagina do CCCV: {dia: {tipo: preco}}. ValueError se a pagina mudou de jeito."""
+    t = Tabela()
+    t.feed(html)
+    mes = re.search(rf"mes de ({'|'.join(MESES)}) de (20\d\d)", re.sub(r"\s+", " ", sem_acento(" ".join(t.texto))))
+    linhas = [[sem_acento(c).strip() for c in li] for li in t.linhas]
+    cabeca = next((li for li in linhas if li and li[0] == "dia"), None)
+    if not mes or not cabeca:
+        raise ValueError("a pagina do CCCV mudou de formato")
+    # na troca de safra pode haver duas colunas do mesmo tipo: vale a ultima que tiver preco
+    colunas = [(nome, i) for nome, padrao in TIPOS_CAFE for i, c in enumerate(cabeca) if i and re.search(padrao, c)]
+    if not {"conilon", "arabica_dura"} <= {nome for nome, _ in colunas}:
+        raise ValueError("a pagina do CCCV mudou as colunas")
+    precos = {}
+    for li in linhas:
+        if len(li) != len(cabeca) or not li[0].isdigit():
+            continue
+        try:
+            dia = date(int(mes[2]), MESES.index(mes[1]) + 1, int(li[0]))
+        except ValueError:
+            continue
+        if dia > hoje:
+            continue
+        for nome, i in colunas:
+            if re.fullmatch(r"\d{1,3}(\.\d{3})*,\d\d", li[i]):
+                v = Decimal(li[i].replace(".", "").replace(",", "."))
+                if 100 <= v <= 20000:  # fora disso e erro de digitacao da pagina
+                    precos.setdefault(dia, {})[nome] = v
+    return precos
+
+
+def atualizar_precos(con, hoje, espera_min=0):
+    """Le a pagina e guarda os precos do mes. Nao le de novo antes de espera_min minutos."""
+    with lendo_preco:
+        if ultima_leitura["quando"] and time.monotonic() - ultima_leitura["quando"] < espera_min * 60:
+            return
+        ultima_leitura["quando"] = time.monotonic()
+        try:
+            r = http.get(COTACAO_URL, timeout=20, follow_redirects=True,
+                         headers={"User-Agent": "ProjetoFaturamento (uso familiar)"})
+            r.raise_for_status()
+            precos = ler_pagina(r.text, hoje)
+        except (httpx.HTTPError, ValueError) as e:
+            ultima_leitura["erro"] = f"o site respondeu {e.response.status_code}" if isinstance(e, httpx.HTTPStatusError) else \
+                f"o site não respondeu ({limpo(e, 120) or type(e).__name__})" if isinstance(e, httpx.HTTPError) else str(e)
+            log.warning("Nao li o preco do cafe (%s)", ultima_leitura["erro"])
+            return
+        for dia, p in precos.items():
+            v = [p.get(nome) for nome, _ in TIPOS_CAFE]
+            con.execute("""INSERT INTO cotacao_cafe AS c (dia, conilon, arabica_dura, arabica_rio) VALUES (%s,%s,%s,%s)
+                           ON CONFLICT (dia) DO UPDATE SET conilon=EXCLUDED.conilon, arabica_dura=EXCLUDED.arabica_dura,
+                               arabica_rio=EXCLUDED.arabica_rio
+                           WHERE (c.conilon, c.arabica_dura, c.arabica_rio)
+                                 IS DISTINCT FROM (EXCLUDED.conilon, EXCLUDED.arabica_dura, EXCLUDED.arabica_rio)""",
+                        (dia, *v))
+        ultima_leitura.update(ok=datetime.now(FUSO), erro=None)
+
+
+def dia_do_preco(con):
+    return con.execute("SELECT max(dia) AS d FROM cotacao_cafe").fetchone()["d"]
+
+
+def hora_do_aviso(con):
+    r = con.execute("SELECT valor FROM bot_config WHERE chave='cafe_hora'").fetchone()
+    return Hora.fromisoformat(r["valor"] if r else HORA_PADRAO)
+
+
+def hora_br(h):
+    return f"{h:%Hh%M}" if h.minute else f"{h.hour}h"
+
+
+def texto_cafe(con, dia, hoje):
+    linhas = con.execute("SELECT * FROM vw_cotacao_cafe WHERE dia=%s ORDER BY ordem", (dia,)).fetchall()
+    corpo = [f"☕ *{'Preço do café hoje' if dia == hoje else 'Último preço do café'}, {dia:%d/%m}*", ""]
+    for li in linhas:
+        dif = li["preco"] - li["preco_anterior"] if li["preco_anterior"] else None
+        mudou = "" if dif is None else " ➡️ igual" if not dif else \
+            f" {'⬆️ subiu' if dif > 0 else '⬇️ caiu'} R$ {quantidade_br(abs(dif))}"
+        corpo.append(f"*{li['tipo']}:* R$ {quantidade_br(li['preco'])}{mudou}")
+    antes = [li["dia_anterior"] for li in linhas if li["dia_anterior"]]
+    corpo += ["", "Saca de 60 kg" + (f", comparado com {max(antes):%d/%m}" if antes else "") + ". Fonte: CCCV, de Vitória."]
+    return "\n".join(corpo)
+
+
+def pediu_cafe(texto):
+    """Reconhece "cafe", "cotacao", "quanto ta o conilon?"... sem gastar com a IA."""
+    t = sem_acento(texto).strip(" .!?")
+    if t in ("cafe", "cotacao", "conilon", "arabica", "preco"):
+        return True
+    return len(t) <= 60 and bool(PEDE_CAFE.search(t) and PEDE_PRECO.search(t)) and not OUTRO_ASSUNTO.search(t)
+
+
+def responder_cafe(con, para):
+    hoje = datetime.now(FUSO).date()
+    dia = dia_do_preco(con)
+    if dia is None or (dia != hoje and hoje.weekday() < 5):
+        atualizar_precos(con, hoje, espera_min=10)
+        dia = dia_do_preco(con)
+    if dia is None:
+        return enviar_texto(para, "Não consegui ver o preço do café agora. Tente de novo mais tarde.")
+    texto = texto_cafe(con, dia, hoje)
+    if dia != hoje and hoje.weekday() < 5:
+        texto += "\nO de hoje ainda não saiu."
+    enviar_texto(para, texto)
+
+
+def quem_recebe(con, agora):
+    """Quem escreveu nas ultimas 24 horas e nao pediu para parar, com a hora em que a janela fecha."""
+    gente = con.execute("""
+        SELECT p.id, p.nome, p.whatsapp, m.de, m.fim FROM pessoas p CROSS JOIN LATERAL (
+            SELECT de, to_timestamp((conteudo->>'timestamp')::bigint) + %s AS fim FROM bot_mensagens
+             WHERE pessoa_id=p.id AND conteudo->>'timestamp' IS NOT NULL
+             ORDER BY (conteudo->>'timestamp')::bigint DESC LIMIT 1) m
+         WHERE p.ativo AND p.recebe_cafe AND m.fim > %s ORDER BY p.nome""", (JANELA, agora)).fetchall()
+    return [p for p in gente if p["whatsapp"] in variantes(p["de"])]  # quem trocou de numero espera escrever do novo
+
+
+def aviso_cafe(con, agora):
+    """Manda o ultimo preco uma vez por dia, todos os dias. Roda a cada poucos segundos pelo relogio."""
+    hoje = agora.date()
+    marcada = datetime.combine(hoje, hora_do_aviso(con), FUSO)
+    if dia_do_preco(con) != hoje and 8 <= agora.hour < 22:
+        atualizar_precos(con, hoje, espera_min=30 if hoje.weekday() < 5 else 240)
+    # quem tocou no botao logo que recebeu tem a janela fechando na hora do aviso: esses saem 1 minuto antes de fechar
+    if not marcada - timedelta(minutes=30) <= agora < marcada + DESISTE or \
+            con.execute("SELECT 1 FROM cotacao_rodadas WHERE dia=%s", (hoje,)).fetchone():
+        return
+    ja = {r["pessoa_id"] for r in con.execute("SELECT pessoa_id FROM cotacao_envios WHERE dia=%s", (hoje,))}
+    vez = [p for p in quem_recebe(con, agora)
+           if p["id"] not in ja and (agora >= marcada or p["fim"] <= agora + timedelta(minutes=1))]
+    if not vez and agora < marcada:
+        return
+    if dia_do_preco(con) != hoje:
+        atualizar_precos(con, hoje, espera_min=5)
+    dia, falhou = dia_do_preco(con), False
+    if dia is None:
+        return
+    texto = texto_cafe(con, dia, hoje)
+    for p in vez:
+        try:
+            with con.transaction():  # sem internet, desfaz e tenta de novo na proxima volta
+                con.execute("INSERT INTO cotacao_envios VALUES (%s,%s)", (p["id"], hoje))
+                try:
+                    enviar_botoes(p["de"], texto, [("cafe:1", "Quero amanhã")], "Para não receber, escreva: parar café")
+                except httpx.HTTPStatusError:
+                    pass  # a Meta recusou esta pessoa (ja esta no registro do bot); insistir hoje nao adianta
+        except ErroAviso:
+            falhou = True
+    if agora >= marcada and not falhou:
+        con.execute("INSERT INTO cotacao_rodadas VALUES (%s,%s)", (hoje, dia))
+
+
+def comando_cafe(con, pessoa, para, resto):
+    if resto:
+        t = re.fullmatch(r"(\d{1,2})(?:[:h](\d\d)?)?", resto.lower())
+        if not t or not (6 <= int(t[1]) <= 20 and int(t[2] or 0) < 60):
+            return enviar_texto(para, "Escreva a hora assim: */cafe 11:00*. Pode ser das 6:00 às 20:59.")
+        hora = f"{int(t[1]):02d}:{t[2] or '00'}"
+        con.execute("""INSERT INTO bot_config (chave, valor) VALUES ('cafe_hora', %s)
+                       ON CONFLICT (chave) DO UPDATE SET valor=EXCLUDED.valor, quando=now()""", (hora,))
+        registrar(con, pessoa, para, "mudou a hora do café", detalhe=hora)
+    agora, hora, dia = datetime.now(FUSO), hora_do_aviso(con), dia_do_preco(con)
+    recebe = {p["id"] for p in quem_recebe(con, agora)}
+    linhas = [f"☕ *Preço do café*, todo dia às {hora_br(hora)}", "Vai sempre o último preço que saiu.", ""]
+    for p in con.execute("SELECT * FROM pessoas WHERE ativo AND whatsapp IS NOT NULL ORDER BY nome"):
+        linhas.append(f"✅ {p['nome']}" if p["id"] in recebe else
+                      f"🔕 {p['nome']} (pediu para parar)" if not p["recebe_cafe"] else
+                      f"⚪ {p['nome']} (precisa escrever *café*)")
+    visto = dia and con.execute("SELECT visto_em FROM cotacao_cafe WHERE dia=%s", (dia,)).fetchone()["visto_em"].astimezone(FUSO)
+    linhas += ["", f"Último preço guardado: {dia:%d/%m}" + (f", apareceu às {visto:%H:%M}" if visto.date() == dia else "")
+               if dia else "Nenhum preço guardado ainda"]
+    if ultima_leitura["erro"]:
+        linhas.append(f"⚠️ A última leitura do site falhou: {ultima_leitura['erro']}")
+    return enviar_texto(para, "\n".join(linhas))
+
+
+def relogio():
+    while True:
+        try:
+            with banco.connection() as con:
+                aviso_cafe(con, datetime.now(FUSO))
+        except Exception:
+            log.exception("Erro no aviso do cafe")
+        time.sleep(20)
+
+
 def comando(con, pessoa, para, texto):
     cmd, _, resto = texto.partition(" ")
     cmd, resto = cmd.lower(), resto.strip()
@@ -810,6 +1049,8 @@ def comando(con, pessoa, para, texto):
         return mostrar_log(con, para, resto)
     if cmd == "/backup":
         return enviar_texto(para, "💾 *Cópias de segurança*\n" + situacao_backup(con)[0])
+    if cmd in ("/cafe", "/café"):
+        return comando_cafe(con, pessoa, para, resto)
     if cmd == "/pendentes":
         ids = [r["id"] for r in con.execute("SELECT id FROM bot_rascunhos WHERE estado='aguardando_admin' ORDER BY id")]
         if not ids:
@@ -872,6 +1113,12 @@ def tratar(con, m):
             return comando(con, pessoa, para, texto)
         if simples in ("oi", "olá", "ola", "ajuda", "bom dia", "boa tarde", "boa noite", "menu"):
             return enviar_texto(para, AJUDA + (AJUDA_ADMIN if pessoa["admin"] and simples in ("ajuda", "menu") else ""))
+        if re.fullmatch(r"(parar?|pare|voltar?)( o| de mandar( o)?)? cafe", sem_acento(simples)):
+            volta = simples.startswith("volt")
+            con.execute("UPDATE pessoas SET recebe_cafe=%s WHERE id=%s", (volta, pessoa["id"]))
+            return enviar_texto(para, f"Pronto! Volto a mandar o preço do café todo dia, às {hora_br(hora_do_aviso(con))}."
+                                if volta else "Pronto, não mando mais o preço do café todo dia. Para ver quando quiser, "
+                                              "escreva *café*. Para voltar a receber, escreva *voltar café*.")
         if simples in SIM | NAO:
             esp = con.execute("""SELECT * FROM bot_rascunhos WHERE pessoa_id=%s AND estado='aguardando'
                                  AND atualizado_em > now() - interval '1 day' ORDER BY id""", (pessoa["id"],)).fetchall()
@@ -899,6 +1146,8 @@ def tratar(con, m):
                            (pessoa["id"], citado, citado)).fetchone()
         if alvo:
             return corrigir(con, alvo, pessoa, m, texto, hoje)
+        if pediu_cafe(texto):
+            return responder_cafe(con, para)
     novo_lancamento(con, pessoa, m, texto, corpo.get("id") if tipo != "text" else None, hoje)
 
 
@@ -988,6 +1237,8 @@ async def vida(_):
         con.execute("UPDATE bot_mensagens SET estado=CASE WHEN tentativas<3 THEN 'novo' ELSE 'erro' END "
                     "WHERE estado='processando'")
     threading.Thread(target=trabalhar, daemon=True).start()
+    if os.getenv("RELOGIO", "1") == "1":  # os testes desligam para escolher a hora
+        threading.Thread(target=relogio, daemon=True).start()
     log.info("Bot no ar")
     yield
     banco.close()
@@ -1047,7 +1298,7 @@ ou peça a quem administra o sistema. O acesso é retirado e os dados pessoais s
 
 
 def teste():
-    """python app.py teste: faz uma leitura de verdade com a IA, sem gravar nada."""
+    """python app.py teste: faz uma leitura de verdade com a IA (sem gravar lancamento) e le o preco do cafe."""
     frase = "paguei 350 de diesel no posto ontem, no pix"
     with banco:
         with banco.connection() as con:
@@ -1060,6 +1311,12 @@ def teste():
                 d["data"] == (hoje - timedelta(days=1)).isoformat() and d["forma_pagamento"] == "pix"
             print(f"\nTokens: {te} de entrada, {ts} de saida")
             print("IA OK" if certo else "A IA respondeu, mas entendeu diferente do esperado. Mande print.")
+            atualizar_precos(con, hoje)
+            dia = dia_do_preco(con)
+            if ultima_leitura["erro"] or not dia:
+                print(f"\nNao consegui ler o preco do cafe: {ultima_leitura['erro'] or 'pagina sem precos'}. Mande print.")
+            else:
+                print("\n" + texto_cafe(con, dia, hoje) + "\n\nCAFE OK")
 
 
 if __name__ == "__main__" and sys.argv[1:] == ["teste"]:
