@@ -19,8 +19,12 @@ services:
       META_APP_SECRET: ${META_APP_SECRET}
       WEBHOOK_SENHA: ${WEBHOOK_SENHA}
       TZ: America/Sao_Paulo
+      MODELO_AUDIO: ${MODELO_AUDIO:-small}
+      HF_HOME: /modelos
+      HF_HUB_DISABLE_XET: "1"
     volumes:
       - ./comprovantes:/comprovantes
+      - ./modelos:/modelos
     ports:
       - "127.0.0.1:8000:8000"
     logging: &registro

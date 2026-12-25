@@ -3,7 +3,7 @@ import io, json
 from fastapi import FastAPI, Request, Response
 from PIL import Image
 app = FastAPI()
-E = {"ia": [], "pedidos": [], "enviadas": [], "falhas_ia": 0, "cor": 0, "cccv": None, "graph": 0, "lidas": 0}
+E = {"ia": [], "pedidos": [], "enviadas": [], "falhas_ia": 0, "cor": 0, "cccv": None, "graph": 0, "lidas": 0, "audio": {}}
 def item(**k):
     b = dict(descricao="", valor=0, data="", categoria="Outros custos", categoria_sugerida="", grupo_sugerido="nenhum",
              atividade="Geral", contraparte="", forma_pagamento="nao_informado", beneficiario="nenhum", quantidade=0,
@@ -17,6 +17,7 @@ async def controle(r: Request):
     if "falhas" in c: E["falhas_ia"] = c["falhas"]
     if "cor" in c: E["cor"] = c["cor"]
     if "cccv" in c: E["cccv"] = c["cccv"]
+    if "audio" in c: E["audio"] = c["audio"]  # o que o proximo audio "diz"
     if "graph" in c: E["graph"] = c["graph"]  # codigo de erro que o WhatsApp vai devolver
     return {"enviadas": E["enviadas"], "pedidos": E["pedidos"], "restam": len(E["ia"]), "lidas": E["lidas"]}
 @app.post("/v1/messages")
@@ -47,6 +48,7 @@ async def envia(num: str, r: Request):
     return {"messages": [{"id": c["wamid"]}]}
 @app.get("/graph/arquivo/{nome}")
 def arquivo(nome: str):
+    if nome.startswith("voz"): return Response(json.dumps(E["audio"]), media_type="audio/ogg")
     b = io.BytesIO(); Image.new("RGB", (3000, 1200), (E["cor"], 200, 90)).save(b, "JPEG"); return Response(b.getvalue(), media_type="image/jpeg")
 @app.get("/graph/{media}")
 def media(media: str):

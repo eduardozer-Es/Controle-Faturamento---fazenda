@@ -4,7 +4,7 @@ AQUI = os.path.dirname(os.path.abspath(__file__))
 pasta = tempfile.mkdtemp()
 env = {**os.environ, "BANCO": "host=127.0.0.1 port=5544 dbname=fazenda user=bot", "WHATSAPP_TOKEN": "TOKEN", "WHATSAPP_NUMERO_ID": "149",
        "META_APP_SECRET": "segredo", "WEBHOOK_SENHA": "senha", "IA_CHAVE": "k", "IA_MODELO": "modelo-de-teste", "IA_CABECALHO": "versao-da-api: 1", "IA_EMPRESA": "Empresa de IA", "IA_URL": "http://127.0.0.1:9100",
-       "GRAPH_URL": "http://127.0.0.1:9100/graph", "PASTA_COMPROVANTES": pasta, "COTACAO_URL": "http://127.0.0.1:9100/cccv", "RELOGIO": "0", "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}
+       "GRAPH_URL": "http://127.0.0.1:9100/graph", "PASTA_COMPROVANTES": pasta, "COTACAO_URL": "http://127.0.0.1:9100/cccv", "RELOGIO": "0", "PASTA_MODELOS": tempfile.mkdtemp(), "PYTHONPATH": os.path.join(AQUI, "voz_falsa"), "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}
 os.environ.update(NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
 logf = open("/tmp/bot.log", "w")
 def sobe():
@@ -119,7 +119,23 @@ try:
     # apagar
     ctl(ia=[], intencao="desfazer"); texto("apagar o último", de=ANA); e = ultimas()[0]; n = nl(); toca(e, 0); ok("apagar o ultimo", nl() == n - 1 and corpo(ultimas()[0]) == "🗑️")
     ctl(ia=[], intencao="pergunta"); texto("quanto gastei esse mes?"); ok("pergunta", "painel" in corpo(ultimas()[0]))
-    manda(ANA, "audio", {"id": "a"}); ok("audio", "microfone do teclado" in corpo(ultimas()[0]))
+    # audio
+    fala = lambda de=ANA, **a: (ctl(audio=a), manda(de, "audio", {"id": "voz1", "mime_type": "audio/ogg; codecs=opus", "voice": True}))
+    ctl(ia=[dict(descricao="Roçada", valor=450, data=hoje, categoria="Mão de obra - diárias", forma_pagamento="dinheiro")]); fala(texto="Paguei quatrocentos e cinquenta de roçada, em dinheiro.")
+    x, y, e = ultimas(3); ult = json.load(open(env["PASTA_MODELOS"] + "/ultimo"))
+    ok("audio: avisa que chegou, mostra o que ouviu e o resumo", corpo(x) == "👂" and "Ouvi: _Paguei quatrocentos e cinquenta de roçada" in corpo(y) and "R$ 450,00" in corpo(e) and botao(e, 0)["title"] == "Confirmar", [corpo(x), corpo(y), corpo(e)])
+    ok("audio: a IA recebe o texto", "quatrocentos e cinquenta" in ctl()["pedidos"][-1]["messages"][0]["content"][0]["text"])
+    ok("audio: usa os nomes da familia e nao guarda o arquivo", "João" in ult["palavras"] and "Ana" in ult["palavras"] and not os.path.exists(ult["caminho"]), ult)
+    n = nl(); fala(texto="Sim."); ok("audio: confirma falando sim", nl() == n + 1 and corpo(ultimas()[0]) == "✅")
+    ctl(ia=[dict(descricao="Uso", valor=62, data=hoje, categoria="Retirada")]); fala(texto="tiraram 62 reais"); ok("audio: pergunta de quem", "de quem" in corpo(ultimas()[0]))
+    ctl(ia=[dict(descricao="Uso", valor=62, data=hoje, categoria="Retirada", beneficiario="João")]); fala(texto="João."); ok("audio: resposta curta com nome vale", "João" in corpo(ultimas()[0]) and botao(ultimas()[0], 0)["title"] == "Confirmar"); toca(ultimas()[0], 2)
+    n = len(ctl()["pedidos"])
+    for nome, a in (("silencio", dict(texto="")), ("frase inventada", dict(texto="Legendas pela comunidade Amara.org")), ("so barulho", dict(texto="qualquer coisa", vazio=0.9)),
+                    ("repetiu o vocabulario", dict(texto="Sacas, arroba, diária, diarista, colheita, roçada, diesel"))):
+        fala(**a); ok("audio que nao da para entender: " + nome, "Não entendi esse áudio" in corpo(ultimas()[0]))
+    fala(texto="blá", segundos=400); ok("audio comprido demais", "até 3 minutos" in corpo(ultimas()[0]))
+    fala(texto="x", quebra=1); ok("modelo travou: avisa", "Não consegui ouvir" in corpo(ultimas()[0])); texto("oi"); ok("e o bot continua de pe", "foto do comprovante" in corpo(ultimas()[0]) and len(ctl()["pedidos"]) == n)
+    ok("baixa o modelo uma vez so", open(env["PASTA_MODELOS"] + "/baixado").read() == "x")
     # data de outra safra
     ctl(ia=[dict(descricao="Adubo", valor=10, data="2027-08-02", categoria="Frete")]); texto("x"); e = ultimas()[0]; ok("data futura avisa", "futuro" in corpo(e)); toca(e, 0); ok("cria a safra nova", q("SELECT safra FROM vw_lancamentos ORDER BY id DESC LIMIT 1")[0]["safra"] == "2027/28")
     # IA fora do ar: tenta de novo; depois avisa
@@ -180,6 +196,13 @@ try:
 
     with A.banco.connection() as con: ok("sem mexer em nada, o aviso e as 11h", A.hora_do_aviso(con) == A.Hora(11))
     q("INSERT INTO bot_config VALUES ('cafe_hora','17:30') RETURNING 1")
+    ana = q("SELECT * FROM pessoas WHERE nome='Ana'")[0]
+    with A.banco.connection() as con:
+        A.responder_cafe(con, ana, ANA, datetime(2026, 12, 26, 17, 31, tzinfo=A.FUSO)); e = ultimas()[0]
+        ok("pediu depois da hora do aviso: resposta com o botao", botao(e, 0)["title"] == "Quero amanhã" and "24/12" in corpo(e) and "parar café" in e["interactive"]["footer"]["text"])
+        A.responder_cafe(con, ana, ANA, datetime(2026, 12, 26, 9, 0, tzinfo=A.FUSO)); e = ultimas()[0]
+        ok("pediu antes: sem botao, avisa que manda hoje", "text" in e and "Hoje às 17h30 eu mando de novo" in corpo(e))
+        A.responder_cafe(con, {**ana, "recebe_cafe": False}, ANA, datetime(2026, 12, 26, 9, 0, tzinfo=A.FUSO)); ok("quem pediu para parar nao ve essa promessa", "eu mando" not in corpo(ultimas()[0]))
     # aviso do dia. Uma semana inventada: seg 11/01/2027 ... sex 15/01/2027
     S = A.FUSO; quando = lambda d, h, m=0, s=0: datetime(2027, 1, d, h, m, s, tzinfo=S)
     MARIA, LIA = "5527922223333", "5527933334444"
@@ -240,6 +263,7 @@ try:
     ok("site mudou: guarda o erro e nao perde o que tinha", "mudou" in A.ultima_leitura["erro"] and n >= 8)
     q("INSERT INTO cotacao_cafe (dia, conilon, visto_em) VALUES ('2027-02-01', 805, '2027-02-01 16:41-03') RETURNING 1")
     texto("/cafe"); ok("mostra a hora em que o preco apareceu", "01/02, apareceu às 16:41" in corpo(ultimas()[0])); print(corpo(ultimas()[0]), "\n"); manda(ANA, "interactive", {"type": "button_reply", "button_reply": {"id": "cafe:1", "title": "Quero amanhã"}}); ok("tocar em Quero amanha", corpo(ultimas()[0]) == "👍")
+    texto("parar café"); manda(ANA, "interactive", {"type": "button_reply", "button_reply": {"id": "cafe:1", "title": "Quero amanhã"}}); ok("parou e tocou no botao: volta a receber", q("SELECT recebe_cafe FROM pessoas WHERE nome='Ana'")[0]["recebe_cafe"])
     A.banco.close()
     # permissoes
     bot = psycopg.connect("host=127.0.0.1 port=5544 dbname=fazenda user=bot", autocommit=True)

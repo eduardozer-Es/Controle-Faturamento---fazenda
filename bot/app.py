@@ -11,7 +11,9 @@ import json
 import logging
 import os
 import re
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unicodedata
@@ -44,6 +46,9 @@ COTACAO_URL = os.getenv("COTACAO_URL", "https://www.cccv.org.br/cotacao/")
 PASTA = Path(os.getenv("PASTA_COMPROVANTES", "/comprovantes"))
 LIMITE_DIA = int(os.getenv("LIMITE_DIA", "150"))  # mensagens por pessoa por dia
 ANEXO_MAX = 15 * 1024 * 1024
+MODELO_AUDIO = os.getenv("MODELO_AUDIO", "small")  # tiny, base, small, medium ou turbo: maior acerta mais e demora mais
+PASTA_MODELOS = os.getenv("PASTA_MODELOS", "/modelos")
+AUDIO_MAX = 180  # segundos
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -179,6 +184,73 @@ def baixar_anexo(media_id, hoje):
     return bloco, str(rel), h
 
 
+# --------------------------------------------------------------------- audio
+
+# frases que o modelo inventa quando so tem barulho ou silencio
+INVENTADAS = re.compile(r"amara\.org|legendas? (pela|por|da) |inscreva-se|obrigad[oa] por assistir|^(tchau|e ai)[ .!,]*$")
+
+
+def baixar_audio(media_id):
+    info = graph("GET", media_id).json()
+    if int(info.get("file_size") or 0) > ANEXO_MAX:
+        raise ErroAviso("Esse áudio é comprido demais. Mande um de até 3 minutos, por favor.")
+    return graph("GET", info["url"]).content
+
+
+def ouvir(dados, palavras):
+    """Transforma o audio em texto aqui mesmo no PC. Nada sai para a internet e o audio nao fica guardado.
+
+    Roda em um processo separado: se o modelo travar ou faltar memoria, o bot continua de pe.
+    """
+    with tempfile.NamedTemporaryFile(suffix=".ogg") as arq:
+        arq.write(dados)
+        arq.flush()
+        try:
+            p = subprocess.run([sys.executable, os.path.abspath(__file__), "ouvir", arq.name], input=palavras,
+                               capture_output=True, text=True, timeout=300)
+            r = json.loads(p.stdout.strip().splitlines()[-1])
+        except (subprocess.TimeoutExpired, ValueError, IndexError) as e:
+            log.error("Nao consegui transcrever o audio (%s): %s", type(e).__name__,
+                      "" if isinstance(e, subprocess.TimeoutExpired) else p.stderr[-600:])
+            raise ErroAviso("Não consegui ouvir esse áudio. Mande de novo ou escreva, por favor.") from None
+    if r["segundos"] > AUDIO_MAX:
+        raise ErroAviso("Esse áudio é comprido demais. Mande um de até 3 minutos, por favor.")
+    log.info("Audio de %.0f s transcrito em %.0f s", r["segundos"], r["demorou"])
+    limpa = sem_acento(r["texto"]).strip()
+    eco = len(limpa) > 30 and limpa.strip(" .") in sem_acento(palavras)  # so barulho: repetiu o vocabulario
+    if not re.search(r"\w\w", limpa) or INVENTADAS.search(limpa) or eco:
+        raise ErroAviso("Não entendi esse áudio. Fale mais perto do telefone, num lugar com menos barulho, ou escreva.")
+    return r
+
+
+def ouvir_aqui(caminho, palavras):
+    """A parte que roda no processo separado: escreve o resultado em JSON na saida."""
+    os.nice(10)  # o banco e o painel tem preferencia
+    os.environ.setdefault("HF_HOME", PASTA_MODELOS)
+    from faster_whisper import WhisperModel
+    inicio = time.monotonic()
+    try:
+        modelo = WhisperModel(MODELO_AUDIO, device="cpu", compute_type="int8", download_root=PASTA_MODELOS,
+                              local_files_only=True)
+    except Exception:  # primeira vez: baixa o modelo, uma vez so
+        print("Baixando o modelo de voz...", file=sys.stderr)
+        modelo = WhisperModel(MODELO_AUDIO, device="cpu", compute_type="int8", download_root=PASTA_MODELOS)
+        inicio = time.monotonic()
+    partes, info = modelo.transcribe(caminho, language="pt", beam_size=5, initial_prompt=palavras,
+                                     condition_on_previous_text=False)
+    texto = "" if info.duration > AUDIO_MAX else " ".join(
+        p.text.strip() for p in partes if not (p.no_speech_prob > 0.6 and p.avg_logprob < -0.8))
+    print(json.dumps({"texto": limpo(texto, 2000), "segundos": info.duration, "demorou": time.monotonic() - inicio}))
+
+
+def palavras_da_fazenda(con):
+    """Vocabulario que ajuda o modelo a acertar os nomes e os termos da roca."""
+    gente = [r["nome"] for r in con.execute("SELECT nome FROM pessoas WHERE ativo AND nome<>'Casa' ORDER BY nome")]
+    return ("Anotações da fazenda de café conilon e arábica, cacau e gado. Sacas, arroba, diária, diarista, colheita, "
+            "roçada, diesel, adubo, ureia, calcário, sacaria, frete, Funrural, Pix, boleto, mercado, retirada. "
+            + ", ".join(gente) + ".")
+
+
 def bloco_imagem(dados):
     try:
         im = ImageOps.exif_transpose(Image.open(io.BytesIO(dados))).convert("RGB")
@@ -290,6 +362,7 @@ Regras dos lançamentos:
 - contraparte: loja, fornecedor, comprador ou trabalhador do outro lado. Vazio se não souber.
 - forma_pagamento: nao_informado se não souber.
 - Vendas: preencha quantidade, unidade e preco_unitario com o que a pessoa disse. Se ela der quantidade e preço por unidade sem o total, valor é a multiplicação. Use 0 e nenhuma quando não se aplicar. tipo_cafe só para venda de café (conilon, arábica etc.).
+- A mensagem pode ter sido falada e transcrita por um programa, com palavras trocadas por outras de som parecido. Use o sentido. Se o valor ou o que foi comprado ficar em dúvida, explique em duvida.
 - descricao: até 8 palavras, dizendo o que foi, sem repetir o valor.
 - duvida: se algo importante estiver ilegível ou ambíguo, explique em uma frase curta. Senão, vazio.
 
@@ -389,7 +462,7 @@ def normalizar(it, cats, gente, hoje):
 # --------------------------------------------------------------------- conversa
 
 AJUDA = ("Oi! Eu anoto os gastos e as vendas da fazenda.\n\n"
-         "Mande uma *foto do comprovante* ou escreva, por exemplo:\n"
+         "Mande uma *foto do comprovante*, um *áudio* ou escreva, por exemplo:\n"
          "• paguei 350 de diesel no posto, no pix\n"
          "• vendi 10 sacas de café a 900\n"
          "• tirei 500 pra mim\n\n"
@@ -594,7 +667,8 @@ def pedir_aprovacao(con, rid):
 def clique(con, pessoa, m, botao, hoje):
     para = m["de"]
     acao, num, extra = (botao.split(":") + ["", ""])[:3]
-    if acao == "cafe":  # so o toque ja abre mais 24 horas no WhatsApp
+    if acao == "cafe":  # o toque ja abre mais 24 horas no WhatsApp; se tinha pedido para parar, volta a receber
+        con.execute("UPDATE pessoas SET recebe_cafe=true WHERE id=%s AND NOT recebe_cafe", (pessoa["id"],))
         return reagir(para, m["wamid"], "👍")
     if acao not in ("ok", "ed", "no", "ap", "re", "del", "fica", "de", "faz") or not num.isdigit():
         return
@@ -944,8 +1018,13 @@ def pediu_cafe(texto):
     return len(t) <= 60 and bool(PEDE_CAFE.search(t) and PEDE_PRECO.search(t)) and not OUTRO_ASSUNTO.search(t)
 
 
-def responder_cafe(con, para):
-    hoje = datetime.now(FUSO).date()
+def mandar_preco(para, texto):
+    enviar_botoes(para, texto, [("cafe:1", "Quero amanhã")], "Para não receber, escreva: parar café")
+
+
+def responder_cafe(con, pessoa, para, agora=None):
+    agora = agora or datetime.now(FUSO)
+    hoje, hora = agora.date(), hora_do_aviso(con)
     dia = dia_do_preco(con)
     if dia is None or (dia != hoje and hoje.weekday() < 5):
         atualizar_precos(con, hoje, espera_min=10)
@@ -955,7 +1034,10 @@ def responder_cafe(con, para):
     texto = texto_cafe(con, dia, hoje)
     if dia != hoje and hoje.weekday() < 5:
         texto += "\nO de hoje ainda não saiu."
-    enviar_texto(para, texto)
+    if agora >= datetime.combine(hoje, hora, FUSO):
+        return mandar_preco(para, texto)
+    # antes da hora do aviso, o botao nao garantiria o de amanha (sao 24 horas): o aviso de hoje e que leva o botao
+    enviar_texto(para, texto + (f"\n\nHoje às {hora_br(hora)} eu mando de novo." if pessoa["recebe_cafe"] else ""))
 
 
 def quem_recebe(con, agora):
@@ -995,7 +1077,7 @@ def aviso_cafe(con, agora):
             with con.transaction():  # sem internet, desfaz e tenta de novo na proxima volta
                 con.execute("INSERT INTO cotacao_envios VALUES (%s,%s)", (p["id"], hoje))
                 try:
-                    enviar_botoes(p["de"], texto, [("cafe:1", "Quero amanhã")], "Para não receber, escreva: parar café")
+                    mandar_preco(p["de"], texto)
                 except httpx.HTTPStatusError:
                     pass  # a Meta recusou esta pessoa (ja esta no registro do bot); insistir hoje nao adianta
         except ErroAviso:
@@ -1100,10 +1182,12 @@ def tratar(con, m):
     if tipo in ("reaction", "sticker", "system"):
         return
     if tipo in ("audio", "voice"):
-        return enviar_texto(para, "Ainda não entendo áudio. Toque no *microfone do teclado*, fale, e o celular "
-                                  "escreve para você. Aí é só enviar.")
+        reagir(para, m["wamid"], "👂")  # demora alguns segundos: mostra que chegou
+        falado = ouvir(baixar_audio(msg[tipo]["id"]), palavras_da_fazenda(con))["texto"]
+        enviar_texto(para, f"🎙️ Ouvi: _{falado}_")
+        tipo, msg = "text", {**msg, "text": {"body": falado}}  # daqui em diante e igual a uma mensagem escrita
     if tipo not in ("text", "image", "document"):
-        return enviar_texto(para, "Só entendo texto, foto e PDF por enquanto.")
+        return enviar_texto(para, "Só entendo texto, áudio, foto e PDF por enquanto.")
 
     corpo = msg[tipo]
     texto = limpo(corpo.get("body") if tipo == "text" else corpo.get("caption"), 2000)
@@ -1147,7 +1231,7 @@ def tratar(con, m):
         if alvo:
             return corrigir(con, alvo, pessoa, m, texto, hoje)
         if pediu_cafe(texto):
-            return responder_cafe(con, para)
+            return responder_cafe(con, pessoa, para)
     novo_lancamento(con, pessoa, m, texto, corpo.get("id") if tipo != "text" else None, hoje)
 
 
@@ -1286,7 +1370,8 @@ def privacidade():
 e só atende números cadastrados. Mensagens de outros números são ignoradas e não ficam guardadas.</p>
 <h2>O que é guardado</h2>
 <p>O nome e o número de quem está cadastrado, as mensagens enviadas ao bot, as fotos de comprovantes,
-os lançamentos financeiros e um registro de quem lançou, corrigiu, confirmou ou apagou cada um. Tudo fica em um computador da própria fazenda,
+os lançamentos financeiros e um registro de quem lançou, corrigiu, confirmou ou apagou cada um. Os áudios são transformados em texto no próprio
+computador da fazenda e não ficam guardados. Tudo fica em um computador da própria fazenda,
 com uma cópia de segurança protegida por senha no Google Drive da família.</p>
 <h2>Quem processa os dados</h2>
 <p>As mensagens passam pela Meta (WhatsApp). O texto e as fotos são lidos por um serviço de inteligência artificial (@EMPRESA@),
@@ -1295,6 +1380,12 @@ para identificar valor, data e categoria. Os dados não são vendidos nem usados
 <p>Mande uma mensagem para o próprio número do WhatsApp do Faturamento Fazenda pedindo a exclusão,
 ou peça a quem administra o sistema. O acesso é retirado e os dados pessoais são apagados.</p>
 </body></html>""".replace("@EMPRESA@", IA_EMPRESA)
+
+
+def preparar_modelo():
+    """Baixa o modelo de voz, se ainda nao estiver no PC. Sem o limite de tempo de uma mensagem."""
+    subprocess.run([sys.executable, os.path.abspath(__file__), "ouvir", str(Path(__file__).with_name("voz_teste.ogg"))],
+                   input="", text=True, stdout=subprocess.DEVNULL, timeout=3600, check=True)
 
 
 def teste():
@@ -1317,8 +1408,20 @@ def teste():
                 print(f"\nNao consegui ler o preco do cafe: {ultima_leitura['erro'] or 'pagina sem precos'}. Mande print.")
             else:
                 print("\n" + texto_cafe(con, dia, hoje) + "\n\nCAFE OK")
+            amostra = Path(__file__).with_name("voz_teste.ogg")
+            print("\nTestando o audio (na primeira vez baixa o modelo de voz, uns 500 MB; pode demorar)...", flush=True)
+            try:
+                preparar_modelo()
+                r = ouvir(amostra.read_bytes(), palavras_da_fazenda(con))
+                print(f"Ouvi em {r['demorou']:.0f} segundos: {r['texto']}")
+                print("AUDIO OK" if "diesel" in r["texto"].lower() else
+                      "O audio funciona, mas entendeu errado a voz do teste, que e de robo. Teste com um audio seu.")
+            except (ErroAviso, subprocess.SubprocessError) as e:
+                print(f"O audio nao funcionou: {e}. O resto do bot continua normal. Mande print.")
 
 
+if __name__ == "__main__" and sys.argv[1:2] == ["ouvir"]:
+    ouvir_aqui(sys.argv[2], sys.stdin.read())
 if __name__ == "__main__" and sys.argv[1:] == ["teste"]:
     try:
         teste()

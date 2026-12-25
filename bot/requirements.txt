@@ -4,3 +4,10 @@ httpx==0.29.0
 psycopg[binary,pool]==3.3.11
 pillow==13.0.0
 tzdata
+# voz: versoes testadas juntas (o av 19 nao funciona com o faster-whisper 1.2.1)
+faster-whisper==1.2.1
+ctranslate2==4.9.5
+av==17.1.0
+huggingface_hub==0.36.2
+tokenizers==0.23.3
+numpy==2.5.5
