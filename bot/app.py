@@ -467,7 +467,7 @@ AJUDA = ("Oi! Eu anoto os gastos e as vendas da fazenda.\n\n"
          "• vendi 10 sacas de café a 900\n"
          "• tirei 500 pra mim\n\n"
          "Eu mostro o que entendi e só salvo depois que você tocar em *Confirmar*.\n"
-         "Se salvou errado, escreva *apagar o último*.\n\n"
+         "Se salvou errado, escreva *apagar* e escolha qual.\n\n"
          "Escreva *café* para ver o preço do dia.")
 AJUDA_ADMIN = ("\n\n*Para quem cuida do sistema:*\n"
                "/pessoas mostra quem está cadastrado\n"
@@ -670,8 +670,13 @@ def clique(con, pessoa, m, botao, hoje):
     if acao == "cafe":  # o toque ja abre mais 24 horas no WhatsApp; se tinha pedido para parar, volta a receber
         con.execute("UPDATE pessoas SET recebe_cafe=true WHERE id=%s AND NOT recebe_cafe", (pessoa["id"],))
         return reagir(para, m["wamid"], "👍")
-    if acao not in ("ok", "ed", "no", "ap", "re", "del", "fica", "de", "faz") or not num.isdigit():
+    if acao not in ("ok", "ed", "no", "ap", "re", "del", "fica", "de", "faz", "ve", "lista") or not num.isdigit():
         return
+    if acao == "lista":
+        return desfazer(con, pessoa, para)
+    if acao == "ve":  # escolheu na lista do que apagar
+        u = pode_apagar(con, pessoa, lid=int(num))
+        return perguntar_apagar(para, pessoa, u[0], outros=False) if u else enviar_texto(para, "Esse já estava apagado.")
     if acao in ("del", "fica"):
         if acao == "fica":
             return reagir(para, m["wamid"], "👍")
@@ -680,11 +685,12 @@ def clique(con, pessoa, m, botao, hoje):
                                WHERE id=%s AND status='confirmado' AND (lancado_por_id=%s OR %s)""",
                             (int(num), pessoa["id"], pessoa["admin"])).rowcount
             if n:
-                registrar(con, pessoa, para, "apagou", con.execute("""
-                    SELECT c.grupo, c.nome AS categoria, l.valor, l.data, l.descricao, b.nome AS beneficiario
-                      FROM lancamentos l JOIN categorias c ON c.id=l.categoria_id
-                      LEFT JOIN pessoas b ON b.id=l.beneficiario_id WHERE l.id=%s""", (int(num),)).fetchone(),
-                          lancamento_id=int(num))
+                l = con.execute("""
+                    SELECT c.grupo, c.nome AS categoria, l.valor, l.data, l.descricao, b.nome AS beneficiario, p.nome AS dono
+                      FROM lancamentos l JOIN categorias c ON c.id=l.categoria_id JOIN pessoas p ON p.id=l.lancado_por_id
+                      LEFT JOIN pessoas b ON b.id=l.beneficiario_id WHERE l.id=%s""", (int(num),)).fetchone()
+                registrar(con, pessoa, para, "apagou", l, lancamento_id=int(num),
+                          detalhe=f"lançado por {l['dono']}" if l["dono"] != pessoa["nome"] else None)
         return reagir(para, m["wamid"], "🗑️") if n else enviar_texto(para, "Esse já estava apagado.")
 
     r = rascunho(con, int(num))
@@ -800,7 +806,7 @@ def novo_lancamento(con, pessoa, m, texto, media_id, hoje):
         for i in ids:
             apresentar(con, rascunho(con, i), pessoa, para, hoje)
     elif saida["intencao"] == "desfazer":
-        desfazer(con, pessoa, para)
+        desfazer(con, pessoa, para, texto)
     elif saida["intencao"] == "pergunta":
         enviar_texto(para, "Ainda não respondo perguntas por aqui. Os totais e gráficos estão no painel. "
                            "Para o preço do café, escreva *café*.")
@@ -810,16 +816,47 @@ def novo_lancamento(con, pessoa, m, texto, media_id, hoje):
         enviar_texto(para, AJUDA)
 
 
-def desfazer(con, pessoa, para):
-    u = con.execute("""SELECT l.id, l.data, l.valor, l.descricao, c.nome AS categoria
-                         FROM lancamentos l JOIN categorias c ON c.id=l.categoria_id
-                        WHERE l.lancado_por_id=%s AND l.status='confirmado' ORDER BY l.id DESC LIMIT 1""",
-                    (pessoa["id"],)).fetchone()
-    if not u:
-        return enviar_texto(para, "Você não tem nenhum lançamento salvo para apagar.")
+PEDE_APAGAR = re.compile(r"(quero |queria |preciso |pode |da pra |como )?"
+                         r"(apag(ar?|o)|exclu(ir?|o)|delet(ar?|o)|desfa(z|zer|co))\b")
+
+
+def pode_apagar(con, pessoa, lid=None, so_dela=False, quantos=1):
+    """Lancamentos salvos que a pessoa pode apagar, do mais novo para o mais velho. Administrador pode os de todos."""
+    return con.execute("""SELECT l.id, l.data, l.valor, l.descricao, c.nome AS categoria, p.nome AS dono
+                            FROM lancamentos l JOIN categorias c ON c.id=l.categoria_id JOIN pessoas p ON p.id=l.lancado_por_id
+                           WHERE l.status='confirmado' AND (l.lancado_por_id=%s OR %s) AND (%s::int IS NULL OR l.id=%s)
+                           ORDER BY l.id DESC LIMIT %s""",
+                       (pessoa["id"], pessoa["admin"] and not so_dela, lid, lid, quantos)).fetchall()
+
+
+def perguntar_apagar(para, pessoa, u, outros):
+    de = f"\n👤 Lançado por {u['dono']}" if pessoa["admin"] else ""
     enviar_botoes(para, f"Apagar este lançamento?\n\n*{reais(u['valor'])}* · {u['descricao'] or u['categoria']}\n"
-                        f"📅 {u['data']:%d/%m/%Y} · {u['categoria']}",
-                  [(f"del:{u['id']}", "Apagar"), (f"fica:{u['id']}", "Deixar como está")])
+                        f"📅 {u['data']:%d/%m/%Y} · {u['categoria']}{de}",
+                  [(f"del:{u['id']}", "Apagar"), (f"fica:{u['id']}", "Deixar como está")]
+                  + ([("lista:1", "Ver outros")] if outros else []))
+
+
+def desfazer(con, pessoa, para, texto=""):
+    """"apagar o ultimo" mostra o ultimo da pessoa; so "apagar" mostra a lista para escolher."""
+    todos = pode_apagar(con, pessoa, quantos=8)
+    abertos = con.execute("""SELECT id, dados FROM bot_rascunhos WHERE pessoa_id=%s AND estado IN ('aguardando','corrigindo')
+                             AND atualizado_em > now() - interval '1 day' ORDER BY id DESC LIMIT 2""", (pessoa["id"],)).fetchall()
+    if not todos and not abertos:
+        return enviar_texto(para, "Você não tem nenhum lançamento salvo para apagar.")
+    if "ultim" in sem_acento(texto) and not abertos:
+        dela = pode_apagar(con, pessoa, so_dela=True)
+        if dela:
+            return perguntar_apagar(para, pessoa, dela[0], outros=len(todos) > 1)
+    if len(todos) == 1 and not abertos:
+        return perguntar_apagar(para, pessoa, todos[0], outros=False)
+    linhas = [(f"no:{r['id']}", reais(r["dados"]["valor"] or 0), f"Ainda não salvo · {r['dados']['descricao']}") for r in abertos]
+    linhas += [(f"ve:{u['id']}", reais(u["valor"]), f"{u['data']:%d/%m} · " + (f"{u['dono']} · " if pessoa["admin"] else "")
+                + (u["descricao"] or u["categoria"])) for u in todos]
+    enviar(para, {"type": "interactive", "interactive": {
+        "type": "list", "body": {"text": "Qual lançamento você quer apagar? Toque em *Escolher*."},
+        "action": {"button": "Escolher", "sections": [{"title": "Mais novos primeiro", "rows": [
+            {"id": i, "title": t[:24], "description": d[:72]} for i, t, d in linhas]}]}}})
 
 
 ICONES = {"confirmou": "✅", "apagou": "🗑️", "corrigiu": "✏️", "cancelou antes de salvar": "❌", "mandou": "📩",
@@ -1203,6 +1240,8 @@ def tratar(con, m):
             return enviar_texto(para, f"Pronto! Volto a mandar o preço do café todo dia, às {hora_br(hora_do_aviso(con))}."
                                 if volta else "Pronto, não mando mais o preço do café todo dia. Para ver quando quiser, "
                                               "escreva *café*. Para voltar a receber, escreva *voltar café*.")
+        if len(texto) <= 60 and PEDE_APAGAR.match(sem_acento(simples)):  # antes de tudo: no meio de uma correcao tambem vale
+            return desfazer(con, pessoa, para, texto)
         if simples in SIM | NAO:
             esp = con.execute("""SELECT * FROM bot_rascunhos WHERE pessoa_id=%s AND estado='aguardando'
                                  AND atualizado_em > now() - interval '1 day' ORDER BY id""", (pessoa["id"],)).fetchall()

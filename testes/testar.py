@@ -117,7 +117,27 @@ try:
     n = nl(); ctl(ia=[dict(descricao="X", valor=11, data=hoje, categoria="Frete")]); texto("11 frete", de=JOAO); e = ultimas()[0]; toca(e, 0, ANA); ok("um nao confirma o do outro", nl() == n)
     ctl(ia=[], intencao="conversa"); texto("/pessoas", de=JOAO); ok("comando so para administrador", "Ana" not in corpo(ultimas()[0]))
     # apagar
-    ctl(ia=[], intencao="desfazer"); texto("apagar o último", de=ANA); e = ultimas()[0]; n = nl(); toca(e, 0); ok("apagar o ultimo", nl() == n - 1 and corpo(ultimas()[0]) == "🗑️")
+    texto("apagar o último", de=ANA); e = ultimas()[0]; n = nl(); toca(e, 0); ok("apagar o ultimo", nl() == n - 1 and corpo(ultimas()[0]) == "🗑️")
+    titulos = lambda e: [b["reply"]["title"] for b in e["interactive"]["action"]["buttons"]]; descr = lambda e: [b["reply"].get("description", "") for b in e["interactive"]["action"]["buttons"]]
+    q("INSERT INTO pessoas (nome, whatsapp) VALUES ('Tio','5527955556666') RETURNING 1"); TIO = "5527955556666"
+    ctl(ia=[], intencao="desfazer"); texto("tira aquele que eu lancei errado", de=TIO); ok("dito de outro jeito, a IA reconhece", "não tem nenhum" in corpo(ultimas()[0]))
+    texto("apagar", de=TIO); ok("apagar sem ter nada", "não tem nenhum" in corpo(ultimas()[0]))
+    def lanca(v, de): ctl(ia=[dict(descricao=f"Teste {v}", valor=v, data=hoje, categoria="Frete")]); texto(f"{v} frete", de=de); toca(ultimas()[0], 0, de)
+    lanca(71, TIO); lanca(72, TIO); n = nl(); c = len(ctl()["pedidos"])
+    texto("apagar o último", de=TIO); e = ultimas()[0]; ok("ultimo: mostra o ultimo e oferece os outros", "R$ 72,00" in corpo(e) and titulos(e) == ["Apagar", "Deixar como está", "Ver outros"], corpo(e)); toca(e, 0, TIO)
+    texto("Apagar o último.", de=TIO); e = ultimas()[0]; ok("de novo: mostra o que sobrou", "R$ 71,00" in corpo(e) and titulos(e) == ["Apagar", "Deixar como está"]); toca(e, 0, TIO)
+    ok("apagou os dois, sem gastar com a IA", nl() == n - 2 and len(ctl()["pedidos"]) == c)
+    lanca(73, TIO); lanca(74, TIO); n = nl()
+    ctl(ia=[dict(descricao="Outro", valor=75, data=hoje, categoria="Frete")]); texto("75 frete", de=TIO); toca(ultimas()[0], 1, TIO)  # deixou uma correcao aberta
+    texto("quero apagar o segundo", de=TIO); e = ultimas()[0]; ok("no meio de uma correcao: lista os dele e o que falta salvar", titulos(e) == ["R$ 75,00", "R$ 74,00", "R$ 73,00"] and "Ainda não salvo" in descr(e)[0] and "Ana" not in str(descr(e)), [titulos(e), descr(e)])
+    toca(e, 2, TIO); e2 = ultimas()[0]; ok("escolhe na lista", "R$ 73,00" in corpo(e2) and "Lançado por" not in corpo(e2)); toca(e2, 0, TIO); ok("apaga o escolhido", nl() == n - 1 and q("SELECT status FROM lancamentos WHERE valor=74")[0]["status"] == "confirmado")
+    toca(e, 2, TIO); ok("escolher um ja apagado", "já estava apagado" in corpo(ultimas()[0])); toca(e, 0, TIO); ok("cancela o que nao foi salvo", corpo(ultimas()[0]) == "❌")
+    alheio = q("SELECT l.id FROM lancamentos l JOIN pessoas p ON p.id=l.lancado_por_id WHERE p.nome='Ana' AND l.status='confirmado' LIMIT 1")[0]["id"]; n = nl()
+    for a in ("ve", "del"): manda(TIO, "interactive", {"type": "button_reply", "button_reply": {"id": f"{a}:{alheio}", "title": "x"}})
+    ok("um nao ve nem apaga o do outro", nl() == n and "já estava apagado" in corpo(ultimas()[0]))
+    texto("apagar"); e = ultimas()[0]; ok("administrador ve os de todos, com o nome", titulos(e)[0] == "R$ 74,00" and "Tio" in descr(e)[0] and len(titulos(e)) <= 10, [titulos(e), descr(e)])
+    toca(e, 0); e = ultimas()[0]; ok("mostra de quem e", "Lançado por Tio" in corpo(e)); toca(e, 0); ok("administrador apaga o do tio, e fica no registro", nl() == n - 1 and q("SELECT nome, detalhe FROM bot_log WHERE acao='apagou' ORDER BY id DESC LIMIT 1") == [{"nome": "Ana", "detalhe": "lançado por Tio"}])
+    q("UPDATE pessoas SET ativo=false WHERE nome='Tio' RETURNING 1")
     ctl(ia=[], intencao="pergunta"); texto("quanto gastei esse mes?"); ok("pergunta", "painel" in corpo(ultimas()[0]))
     # audio
     fala = lambda de=ANA, **a: (ctl(audio=a), manda(de, "audio", {"id": "voz1", "mime_type": "audio/ogg; codecs=opus", "voice": True}))
