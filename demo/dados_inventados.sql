@@ -45,4 +45,36 @@ SELECT d::date,
           FROM generate_series(current_date - 89, current_date, interval '1 day') AS g(d)
          WHERE extract(isodow FROM d) < 6) AS uteis
 ON CONFLICT (dia) DO NOTHING;
+-- Cacau e boi INVENTADOS (os de verdade vem do Mercado do Cacau e do Incaper, pelo bot)
+INSERT INTO cotacao_outras (produto, dia, preco)
+SELECT p.produto, d::date, round((p.base * (1 + 0.05 * sin(n / 9.0 + p.fase) + 0.008 * sin(n * 1.9 + p.fase)))::numeric, p.casas)
+  FROM (SELECT d, row_number() OVER (ORDER BY d) AS n
+          FROM generate_series(current_date - 89, current_date, interval '1 day') AS g(d)
+         WHERE extract(isodow FROM d) < 6) AS uteis
+ CROSS JOIN (VALUES ('cacau', 1180, 0, 0), ('boi_castrado', 372, 1, 2), ('boi_inteiro', 365, 1, 2)) AS p (produto, base, fase, casas)
+ON CONFLICT DO NOTHING;
+
+-- Conta de um meeiro INVENTADO: colheita dividida, adubo dividido, mao de obra e adiantamento
+UPDATE meeiros SET nome = 'Bento' WHERE nome = 'Meeiro';
+INSERT INTO meeiro_cacau (meeiro_id, data, acao, kg, parte, valor, lancado_por_id)
+SELECT m.id, current_date - v.dias, v.acao, v.kg, 0.5, v.valor, p.id
+  FROM meeiros m, (SELECT min(id) AS id FROM pessoas WHERE nome = 'João') p,
+       (VALUES (40, 'colheu', 240, NULL), (30, 'levou', 90, 1700), (12, 'colheu', 160, NULL), (9, 'levou', 145, 2800), (8, 'trabalhou', NULL, 450)) AS v (dias, acao, kg, valor)
+ WHERE m.nome = 'Bento';
+INSERT INTO lancamentos (data, valor, categoria_id, atividade_id, lancado_por_id, forma_pagamento, descricao, contraparte, status, meeiro_id, parte_meeiro)
+SELECT current_date - v.dias, v.valor, c.id, a.id, p.id, 'pix', v.descr, v.loja, 'confirmado', m.id, v.parte
+  FROM meeiros m, atividades a, (SELECT min(id) AS id FROM pessoas WHERE nome = 'João') p,
+       (VALUES (25, 640, 'Adubo / fertilizante', 'Adubo do cacau', 'Agro Vale', 320), (8, 600, 'Mão de obra - meeiro', 'Adiantamento', NULL, NULL)) AS v (dias, valor, cat, descr, loja, parte)
+  JOIN categorias c ON c.nome = v.cat
+ WHERE m.nome = 'Bento' AND a.nome = 'Cacau';
+
+-- Compra parcelada INVENTADA: a primeira ja caiu, as outras ainda vao vencer
+WITH primeira AS (
+  INSERT INTO lancamentos (data, valor, categoria_id, lancado_por_id, forma_pagamento, descricao, contraparte, status, parcela, parcelas, data_compra)
+  SELECT current_date - 5, 480, c.id, p.id, 'cartao', 'Bomba de irrigação', 'Casa do Produtor', 'confirmado', 1, 4, current_date - 35
+    FROM categorias c, (SELECT min(id) AS id FROM pessoas WHERE nome = 'Ana') p WHERE c.nome = 'Máquinas e equipamentos'
+  RETURNING *)
+INSERT INTO lancamentos (data, valor, categoria_id, lancado_por_id, forma_pagamento, descricao, contraparte, status, parcela, parcelas, data_compra, compra_id)
+SELECT (data + make_interval(months => n - 1))::date, valor, categoria_id, lancado_por_id, forma_pagamento, descricao, contraparte, status, n, parcelas, data_compra, id
+  FROM primeira, generate_series(2, 4) AS n;
 COMMIT;
