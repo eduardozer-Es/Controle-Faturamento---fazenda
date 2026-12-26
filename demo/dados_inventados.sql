@@ -77,4 +77,19 @@ WITH primeira AS (
 INSERT INTO lancamentos (data, valor, categoria_id, lancado_por_id, forma_pagamento, descricao, contraparte, status, parcela, parcelas, data_compra, compra_id)
 SELECT (data + make_interval(months => n - 1))::date, valor, categoria_id, lancado_por_id, forma_pagamento, descricao, contraparte, status, n, parcelas, data_compra, id
   FROM primeira, generate_series(2, 4) AS n;
+-- Quantidades INVENTADAS: o que foi comprado e vendido em cada lancamento
+INSERT INTO compras (lancamento_id, produto, quantidade, unidade, valor)
+SELECT l.id, x.produto, round(l.valor / x.preco), x.unidade, l.valor
+  FROM lancamentos l
+  JOIN (VALUES ('Adubo 20-05-20', 'Adubo 20-05-20 saco 50 kg', 'saco', 186), ('Adubo do cacau', 'Adubo do cacau saco 50 kg', 'saco', 172),
+               ('Diesel do trator', 'Óleo diesel', 'litro', 6.18), ('Diesel do secador', 'Óleo diesel', 'litro', 6.18),
+               ('Sal mineral', 'Sal mineral saco 25 kg', 'saco', 98), ('Poda e quebra do cacau', 'Poda do cacau', 'diária', 120),
+               ('Vacina do rebanho', 'Vacina aftosa', 'dose', 3.2)) AS x (descr, produto, unidade, preco) ON x.descr = l.descricao
+ WHERE l.valor > x.preco;
+INSERT INTO vendas_cafe (lancamento_id, sacas, preco_saca, tipo_cafe)
+SELECT id, round(valor / 845), round(valor / round(valor / 845), 2), 'Conilon' FROM lancamentos WHERE descricao = 'Venda de café conilon' ON CONFLICT DO NOTHING;
+INSERT INTO vendas_outras (lancamento_id, quantidade, unidade, preco_unitario)
+SELECT id, round(valor / preco), unidade, round(valor / round(valor / preco), 2)
+  FROM lancamentos JOIN (VALUES ('Venda de cacau seco', 20, 'kg'), ('Venda de bezerros', 2000, 'cabeca')) AS x (descr, preco, unidade) ON descr = descricao
+ON CONFLICT DO NOTHING;
 COMMIT;

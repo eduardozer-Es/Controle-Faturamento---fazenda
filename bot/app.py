@@ -1279,7 +1279,7 @@ def texto_parcelas(ps):
 
 # --------------------------------------------------------------------- consultas
 # Quase sempre a IA so escolhe os filtros da pergunta, num formulario fechado, e quem procura e soma e o Postgres,
-# com consultas escritas aqui. Quando a pergunta nao cabe no formulario (tipo "livre"), ele escreve a consulta, que roda
+# com consultas escritas aqui. Quando a pergunta nao cabe no formulario (tipo "livre"), ela escreve a consulta, que roda
 # com um usuario que so le. O modelo nunca faz conta nem recebe os valores.
 
 PERIODOS = ["hoje", "ontem", "esta_semana", "semana_passada", "este_mes", "mes_passado", "este_ano", "ano_passado",
