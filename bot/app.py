@@ -20,7 +20,7 @@ import unicodedata
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta
 from datetime import time as Hora
-from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal, InvalidOperation
 from html.parser import HTMLParser
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -306,7 +306,7 @@ def contexto(con):
     return cats, ativ, gente
 
 
-def esquema(cats, ativ, gente):
+def esquema(cats, ativ, gente, meeiros=()):
     texto, num = {"type": "string"}, {"type": "number"}
     item = {
         "descricao": texto, "valor": num, "data": texto,
@@ -319,7 +319,11 @@ def esquema(cats, ativ, gente):
         "beneficiario": {"type": "string", "enum": gente + ["nenhum"]},
         "quantidade": num,
         "unidade": {"type": "string", "enum": UNIDADES + ["nenhuma"]},
-        "preco_unitario": num, "tipo_cafe": texto, "duvida": texto,
+        "preco_unitario": num, "tipo_cafe": texto,
+        "parcelas": {"type": "integer"}, "primeira_parcela": texto,
+        "meeiro_acao": {"type": "string", "enum": ["nenhuma", *ACOES_MEEIRO, "pagou"]},
+        "meeiro": {"type": "string", "enum": [*meeiros, "nao_informado"]},
+        "dividir_meeiro": {"type": "boolean"}, "duvida": texto,
     }
     return {
         "type": "object", "additionalProperties": False,
@@ -333,7 +337,7 @@ def esquema(cats, ativ, gente):
     }
 
 
-def instrucoes(cats, ativ, gente, hoje, quem):
+def instrucoes(cats, ativ, gente, hoje, quem, meeiros=()):
     lista = "\n".join(f"- {c['nome']} ({c['grupo']}{', ' + c['atividade'] if c['atividade'] else ''})" for c in cats)
     return f"""Você lê mensagens e comprovantes que uma família manda pelo WhatsApp e extrai os lançamentos financeiros da fazenda deles, no Brasil. A fazenda tem café, cacau e gado.
 
@@ -343,9 +347,10 @@ Categorias existentes (grupo, atividade padrão):
 {lista}
 
 Pessoas da família: {', '.join(gente)}.
+Meeiros do cacau: {', '.join(meeiros)}.
 
 intencao:
-- lancamento: a mensagem ou o comprovante mostra dinheiro que saiu ou entrou.
+- lancamento: a mensagem ou o comprovante mostra dinheiro que saiu ou entrou, ou cacau colhido, vendido, levado ou entregue pelo meeiro.
 - pergunta: a pessoa quer saber algo (quanto gastou, saldo, etc.).
 - desfazer: a pessoa quer apagar ou cancelar algo que já tinha sido salvo.
 - conversa: qualquer outra coisa.
@@ -362,6 +367,16 @@ Regras dos lançamentos:
 - contraparte: loja, fornecedor, comprador ou trabalhador do outro lado. Vazio se não souber.
 - forma_pagamento: nao_informado se não souber.
 - Vendas: preencha quantidade, unidade e preco_unitario com o que a pessoa disse. Se ela der quantidade e preço por unidade sem o total, valor é a multiplicação. Use 0 e nenhuma quando não se aplicar. tipo_cafe só para venda de café (conilon, arábica etc.).
+- parcelas: em quantas vezes a compra foi dividida ("em 3 vezes", "3x"). À vista ou sem dizer, 1. Quando for parcelada, valor é o total: "3x de 100" é 300. primeira_parcela: o dia da primeira, em AAAA-MM-DD, só se a pessoa disser; senão, vazio. Compra com entrada são dois lançamentos: a entrada, com parcelas 1, e o resto parcelado.
+- Meeiro do cacau: a colheita é dividida ao meio com ele, e ele também paga metade de alguns gastos. meeiro_acao:
+  - colheu: o total de cacau colhido ou produzido, antes de dividir. Só para cacau.
+  - levou: cacau que ficou com o meeiro: o que ele vendeu ficando com o dinheiro, pegou ou recebeu adiantado.
+  - devolveu: cacau que o meeiro entregou à fazenda para acertar a diferença.
+  - pagou: dinheiro que o meeiro pagou à fazenda, da parte dele nos gastos.
+  - nenhuma: todo o resto, inclusive a venda de cacau feita pela fazenda.
+  Em colheu, levou e devolveu, preencha quantidade e unidade. O valor é 0, a não ser que a pessoa diga por quanto ele vendeu. "Produziu 100 kg e o meeiro vendeu 70" são dois lançamentos: colheu 100 kg e levou 70 kg.
+- meeiro: o nome, se a pessoa disser qual. Senão, nao_informado.
+- dividir_meeiro: true para adubo e para pulverização do cacau, e para qualquer gasto que a pessoa disser que é dividido com o meeiro. Senão, ou se ela disser que não divide, false. O valor continua sendo o total do gasto.
 - A mensagem pode ter sido falada e transcrita por um programa, com palavras trocadas por outras de som parecido. Use o sentido. Se o valor ou o que foi comprado ficar em dúvida, explique em duvida.
 - descricao: até 8 palavras, dizendo o que foi, sem repetir o valor.
 - duvida: se algo importante estiver ilegível ou ambíguo, explique em uma frase curta. Senão, vazio.
@@ -410,6 +425,7 @@ def chamar_ia(sistema, partes, formato):
 def entender(con, quem, hoje, texto, anexo=None, atual=None):
     """Devolve (resposta da IA, categorias, pessoas, tokens de entrada, tokens de saida)."""
     cats, ativ, gente = contexto(con)
+    meeiros = meeiros_ativos(con)
     partes = [anexo] if anexo else []
     if atual:
         partes.append({"type": "text", "text":
@@ -422,11 +438,11 @@ def entender(con, quem, hoje, texto, anexo=None, atual=None):
         partes.append({"type": "text", "text": f"<mensagem>{texto}</mensagem>"})
     else:
         partes.append({"type": "text", "text": "A pessoa mandou só o comprovante, sem escrever nada."})
-    saida, te, ts = chamar_ia(instrucoes(cats, ativ, gente, hoje, quem), partes, esquema(cats, ativ, gente))
+    saida, te, ts = chamar_ia(instrucoes(cats, ativ, gente, hoje, quem, meeiros), partes, esquema(cats, ativ, gente, meeiros))
     return saida, cats, gente, te, ts
 
 
-def normalizar(it, cats, gente, hoje):
+def normalizar(it, cats, gente, hoje, meeiros=()):
     """Confere o que veio da IA e deixa no formato do rascunho."""
     def escolha(v, opcoes):
         return next((o for o in opcoes if o.casefold() == str(v or "").casefold()), None)
@@ -440,6 +456,9 @@ def normalizar(it, cats, gente, hoje):
             nome, nova = sug[0].upper() + sug[1:], True
     if nome is None:
         nome = "Outros custos"
+    acao = it["meeiro_acao"] if it["meeiro_acao"] in (*ACOES_MEEIRO, "pagou") and meeiros else None
+    if acao == "pagou":
+        nome, nova = "Acerto do meeiro", False
     grupo = it["grupo_sugerido"] if nova else next(c["grupo"] for c in cats if c["nome"] == nome)
     try:
         dia = date.fromisoformat(it["data"])
@@ -447,16 +466,33 @@ def normalizar(it, cats, gente, hoje):
         dia = hoje
     valor, qtd, preco = dinheiro(it["valor"]), dinheiro(it["quantidade"]), dinheiro(it["preco_unitario"])
     unidade = escolha(it["unidade"], UNIDADES)
-    if grupo != "receita" or not qtd or not unidade:
+    kg = None
+    if acao in ACOES_MEEIRO:  # so quilos: nao entra nas contas em dinheiro
+        grupo, nome, nova, preco = "meeiro", "Meeiro", False, None
+        unidade = unidade if unidade in QUILOS else "kg"
+        kg = qtd * QUILOS[unidade] if qtd else None
+        valor = valor if acao == "levou" else None
+    elif grupo != "receita" or not qtd or not unidade or acao:
         qtd = preco = unidade = None
     if qtd and valor is None and preco:
         valor = dinheiro(qtd * preco)
-    if qtd and valor and not preco:
+    if qtd and valor and not preco and not kg:
         preco = dinheiro(valor / qtd)
+    dividir = bool(it["dividir_meeiro"] and meeiros and grupo in ("custeio", "investimento"))
+    vezes = min(max(int(it["parcelas"] or 1), 1), 60) if valor and grupo != "meeiro" else 1
+    if vezes > 1 and valor < vezes:
+        vezes = 1
+    try:
+        primeira = date.fromisoformat(it["primeira_parcela"]) if vezes > 1 else None
+    except (ValueError, TypeError):
+        primeira = None
     return {
         "descricao": limpo(it["descricao"], 120), "valor": str(valor) if valor else None,
         "data": dia.isoformat(), "categoria": nome, "categoria_nova": nova, "grupo": grupo,
-        "atividade": it["atividade"], "contraparte": limpo(it["contraparte"], 80) or None,
+        "parcelas": vezes, "primeira_parcela": primeira.isoformat() if primeira and primeira >= dia else None,
+        "meeiro_acao": acao, "dividir_meeiro": dividir, "kg": str(kg) if kg else None,
+        "meeiro": (escolha(it["meeiro"], meeiros) or (meeiros[0] if len(meeiros) == 1 else None)) if acao or dividir else None,
+        "atividade": "Cacau" if acao else it["atividade"], "contraparte": limpo(it["contraparte"], 80) or None,
         "forma_pagamento": escolha(it["forma_pagamento"], FORMAS),
         "beneficiario": escolha(it["beneficiario"], gente) if grupo == "retirada" else None,
         "quantidade": str(qtd) if qtd else None, "unidade": unidade,
@@ -471,10 +507,12 @@ AJUDA = ("👋 Oi! Eu anoto os gastos e as vendas da fazenda.\n\n"
          "Mande uma 📸 *foto do comprovante*, um 🎙️ *áudio* ou ✍️ *escreva*, por exemplo:\n"
          "⛽ paguei 350 de diesel no posto, no pix\n"
          "☕ vendi 10 sacas de café a 900\n"
+         "💳 comprei 900 de peça em 3 vezes no cartão\n"
+         "🤝 o meeiro vendeu 70 quilos de cacau\n"
          "👤 tirei 500 pra mim\n\n"
          "✅ Eu mostro o que entendi e só salvo depois que você tocar em *Confirmar*.\n"
          "🗑️ Se salvou errado, escreva *apagar* e escolha qual.\n"
-         "📈 Para ver o preço do dia, escreva *café*.")
+         "📈 Para ver o café, o cacau e o boi, escreva *preço*.")
 AJUDA_ADMIN = ("\n\n🔧 *Para quem cuida do sistema:*\n"
                "/pessoas mostra quem está cadastrado\n"
                "/pessoa João 27999998888 libera alguém\n"
@@ -485,7 +523,8 @@ AJUDA_ADMIN = ("\n\n🔧 *Para quem cuida do sistema:*\n"
                "/log João, ou o número, filtra por pessoa\n"
                "/log retiradas mostra só as retiradas\n"
                "/backup mostra quando foi a última cópia de segurança\n"
-               "/cafe mostra quem recebe o preço do café e a que horas\n"
+               "/meeiro mostra a conta do meeiro, e /meeiro José põe o nome dele\n"
+               "/cafe mostra quem recebe os preços e a que horas\n"
                "/cafe 11:00 muda a hora\n"
                "/consulta mostra quem pode perguntar as contas\n"
                "/consulta João libera ou tira")
@@ -496,7 +535,7 @@ ICONE_CATEGORIA = {
     "Salários e encargos": "👷", "Mão de obra - colheita": "🧺", "Combustível": "⛽", "Manutenção de máquinas": "🔧",
     "Máquinas e equipamentos": "🚜", "Energia elétrica": "💡", "Frete": "🚚", "Beneficiamento / sacaria": "📦",
     "Impostos / Funrural": "🏛️", "Benfeitorias": "🏗️", "Ração / sal mineral": "🌾", "Vacina / veterinário": "💉",
-    "Pasto e cerca": "🌿", "Retirada": "👤"}  # categoria nova, criada pela familia, fica com a etiqueta
+    "Pasto e cerca": "🌿", "Retirada": "👤", "Acerto do meeiro": "🤝", "Meeiro": "🤝"}  # categoria nova, criada pela familia, fica com a etiqueta
 ICONE_ATIVIDADE = {"Café": "☕", "Cacau": "🍫", "Gado": "🐂"}
 ICONE_FORMA = {"pix": "📲", "dinheiro": "💵", "boleto": "🧾", "transferencia": "🏦"}
 NOMES_FORMA = {"cartao": "cartão", "transferencia": "transferência"}
@@ -506,6 +545,12 @@ NAO = {"nao", "não", "cancelar", "cancela", "cancele", "esquece", "👎", "❌"
 
 
 def pergunta_faltando(d, gente):
+    if d["grupo"] == "meeiro" and not d["kg"]:
+        return f"*{ACOES_MEEIRO[d['meeiro_acao']]}*: quantos quilos de cacau?"
+    if (d.get("meeiro_acao") or d.get("dividir_meeiro")) and not d["meeiro"]:
+        return "Isso é de qual meeiro?"
+    if d["grupo"] == "meeiro":
+        return None
     if not d["valor"]:
         return f"*{d['descricao'] or 'Esse lançamento'}*: não achei o valor. Quanto foi?"
     if d["grupo"] == "retirada" and not d["beneficiario"]:
@@ -517,6 +562,15 @@ def pergunta_faltando(d, gente):
 def perguntar(con, r, para, falta):
     """Pergunta o que falta. Para retirada, oferece os nomes para tocar."""
     d, rid = r["dados"], r["id"]
+    if d["grupo"] == "meeiro" and not d["kg"]:
+        return enviar_botoes(para, "❓ " + falta + "\n✍️ Escreva aqui.", [(f"no:{rid}", "❌ Cancelar")])
+    if (d.get("meeiro_acao") or d.get("dividir_meeiro")) and not d["meeiro"]:
+        nomes = con.execute("SELECT id, nome FROM meeiros WHERE ativo ORDER BY nome LIMIT 9").fetchall()
+        return enviar(para, {"type": "interactive", "interactive": {
+            "type": "list", "body": {"text": "🤝 " + falta},
+            "action": {"button": "Escolher", "sections": [{"title": "Meeiros", "rows": [
+                {"id": f"me:{rid}:{n['id']}", "title": ("👤 " + n["nome"])[:23]} for n in nomes]
+                + [{"id": f"no:{rid}", "title": "❌ Cancelar"}]}]}}})
     if not d["valor"]:
         return enviar_botoes(para, "❓ " + falta + "\n✍️ Escreva o valor aqui.", [(f"no:{rid}", "❌ Cancelar")])
     gente = con.execute("SELECT id, nome FROM pessoas WHERE ativo ORDER BY (nome='Casa') DESC, nome LIMIT 8").fetchall()
@@ -529,12 +583,14 @@ def perguntar(con, r, para, falta):
 
 
 def montar_resumo(con, d, hoje):
-    avisos = []
+    if d["grupo"] == "meeiro":
+        return resumo_meeiro(con, d, hoje)
+    avisos, parcelas = [], dividir_parcelas(d)
     if d["duvida"]:
         avisos.append(d["duvida"])
     dia = date.fromisoformat(d["data"])
     if dia > hoje:
-        avisos.append("A data está no futuro. Confira.")
+        avisos.append("A data está no futuro, então só entra nas contas nesse dia. Confira.")
     elif dia < hoje - timedelta(days=180):
         avisos.append("A data é bem antiga. Confira.")
     if d["quantidade"] and d["preco_unitario"]:
@@ -545,10 +601,11 @@ def montar_resumo(con, d, hoje):
     elif d["categoria"] in ("Venda de café", "Venda de cacau", "Venda de gado"):
         avisos.append("Faltou a quantidade vendida. Toque em Corrigir para colocar.")
     rep = con.execute("""
-        SELECT l.data, l.contraparte, c.nome AS categoria FROM lancamentos l JOIN categorias c ON c.id = l.categoria_id
-         WHERE l.status <> 'cancelado' AND l.valor = %s AND abs(l.data - %s::date) <= 2
-           AND (c.nome = %s OR lower(l.contraparte) = lower(%s)) ORDER BY l.id DESC LIMIT 1""",
-                      (d["valor"], d["data"], d["categoria"], d["contraparte"])).fetchone()
+        SELECT coalesce(l.data_compra, l.data) AS data, l.contraparte, c.nome AS categoria
+          FROM lancamentos l JOIN categorias c ON c.id = l.categoria_id
+         WHERE l.status <> 'cancelado' AND l.valor = %s AND abs(coalesce(l.data_compra, l.data) - %s::date) <= 2
+           AND coalesce(l.parcelas, 1) = %s AND (c.nome = %s OR lower(l.contraparte) = lower(%s)) ORDER BY l.id DESC LIMIT 1""",
+                      (parcelas[0][1], d["data"], len(parcelas), d["categoria"], d["contraparte"])).fetchone()
     if rep:
         onde = f" ({rep['contraparte']})" if rep["contraparte"] else ""
         avisos.append(f"Parece repetido: já tem um igual em {rep['data']:%d/%m}, {rep['categoria']}{onde}.")
@@ -571,6 +628,12 @@ def montar_resumo(con, d, hoje):
         linhas.append(f"🏪 {d['contraparte']}")
     if d["forma_pagamento"]:
         linhas.append(f"{ICONE_FORMA.get(d['forma_pagamento'], '💳')} {NOMES_FORMA.get(d['forma_pagamento'], d['forma_pagamento'])}")
+    if len(parcelas) > 1:
+        linhas.append(texto_parcelas(parcelas))
+    if d.get("dividir_meeiro"):
+        linhas.append(f"🤝 Dividido com {o_meeiro(d['meeiro'])}: {reais(centavos(Decimal(d['valor']) * parte_do_meeiro(con, d['meeiro'])))} é dele")
+    elif d.get("meeiro_acao") == "pagou":
+        linhas.append(f"🤝 Pagamento {do_meeiro(d['meeiro'])}")
     if avisos:
         linhas.append("")
         linhas += [f"⚠️ {a}" for a in avisos]
@@ -610,28 +673,42 @@ def gravar(con, rid, estado_esperado, quem, numero):
         if not r or r["estado"] != estado_esperado:
             return False
         d = r["dados"]
+        if d["grupo"] == "meeiro":
+            con.execute("""INSERT INTO meeiro_cacau (meeiro_id, data, acao, kg, parte, valor, descricao, lancado_por_id, rascunho_id)
+                           SELECT id, %s, %s, %s, parte, %s, %s, %s, %s FROM meeiros WHERE nome=%s""",
+                        (d["data"], d["meeiro_acao"], d["kg"], d["valor"], d["descricao"], r["pessoa_id"], rid, d["meeiro"]))
+            con.execute("UPDATE bot_rascunhos SET estado='salvo', atualizado_em=now() WHERE id=%s", (rid,))
+            registrar(con, quem, numero, "confirmou", d, rid, detalhe=f"{ACOES_MEEIRO[d['meeiro_acao']]}: {quantidade_br(d['kg'])} kg ({d['meeiro']})")
+            return True
         cat = con.execute("SELECT id FROM categorias WHERE lower(nome)=lower(%s)", (d["categoria"],)).fetchone()
         if cat and d["categoria_nova"]:
             con.execute("UPDATE categorias SET ativo=true WHERE id=%s", (cat["id"],))
         elif not cat:
             cat = con.execute("""INSERT INTO categorias (nome, grupo, criada_por) VALUES (%s,%s,%s) RETURNING id""",
                               (d["categoria"], d["grupo"], quem["id"])).fetchone()
-        dia = date.fromisoformat(d["data"])
-        ano = dia.year if dia.month >= 7 else dia.year - 1
-        con.execute("INSERT INTO safras (nome, inicio, fim) VALUES (%s,%s,%s) ON CONFLICT (nome) DO NOTHING",
-                    (f"{ano}/{(ano + 1) % 100:02d}", date(ano, 7, 1), date(ano + 1, 6, 30)))
         wamid = r["wamid_origem"] + (f"#{r['item']}" if r["item"] > 1 else "")
-        lid = con.execute("""
-            INSERT INTO lancamentos (data, valor, categoria_id, atividade_id, lancado_por_id, beneficiario_id,
-                contraparte, forma_pagamento, descricao, status, whatsapp_msg_id, comprovante_path,
-                comprovante_hash, conta_id, dados_ia)
-            VALUES (%s,%s,%s,(SELECT id FROM atividades WHERE nome=%s),%s,
-                (SELECT id FROM pessoas WHERE nome=%s AND ativo ORDER BY id LIMIT 1),%s,%s,%s,'confirmado',%s,%s,%s,
-                (SELECT id FROM contas WHERE tipo='dinheiro' AND %s ORDER BY id LIMIT 1),%s) RETURNING id""",
-                          (dia, d["valor"], cat["id"], d["atividade"], r["pessoa_id"], d["beneficiario"],
-                           d["contraparte"], d["forma_pagamento"], d["descricao"], wamid, r["comprovante_path"],
-                           r["comprovante_hash"] if r["item"] == 1 else None, d["forma_pagamento"] == "dinheiro",
-                           Jsonb({"mensagem": r["texto"], "entendido": d}))).fetchone()["id"]
+        parcelas, lid = dividir_parcelas(d), None
+        meeiro = con.execute("SELECT id, parte FROM meeiros WHERE nome=%s", (d.get("meeiro"),)).fetchone()
+        for n, (dia, valor) in enumerate(parcelas, 1):
+            ano = dia.year if dia.month >= 7 else dia.year - 1
+            con.execute("INSERT INTO safras (nome, inicio, fim) VALUES (%s,%s,%s) ON CONFLICT (nome) DO NOTHING",
+                        (f"{ano}/{(ano + 1) % 100:02d}", date(ano, 7, 1), date(ano + 1, 6, 30)))
+            novo = con.execute("""
+                INSERT INTO lancamentos (data, valor, categoria_id, atividade_id, lancado_por_id, beneficiario_id,
+                    contraparte, forma_pagamento, descricao, status, whatsapp_msg_id, comprovante_path,
+                    comprovante_hash, conta_id, dados_ia, compra_id, parcela, parcelas, data_compra, meeiro_id, parte_meeiro)
+                VALUES (%s,%s,%s,(SELECT id FROM atividades WHERE nome=%s),%s,
+                    (SELECT id FROM pessoas WHERE nome=%s AND ativo ORDER BY id LIMIT 1),%s,%s,%s,'confirmado',%s,%s,%s,
+                    (SELECT id FROM contas WHERE tipo='dinheiro' AND %s ORDER BY id LIMIT 1),%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                               (dia, valor, cat["id"], d["atividade"], r["pessoa_id"], d["beneficiario"],
+                                d["contraparte"], d["forma_pagamento"], d["descricao"], wamid + (f"/{n}" if n > 1 else ""),
+                                r["comprovante_path"], r["comprovante_hash"] if r["item"] == 1 and n == 1 else None,
+                                d["forma_pagamento"] == "dinheiro",
+                                Jsonb({"mensagem": r["texto"], "entendido": d}) if n == 1 else None,
+                                lid, *((n, len(parcelas), d["data"]) if len(parcelas) > 1 else (None, None, None)),
+                                meeiro and meeiro["id"],
+                                max(centavos(valor * meeiro["parte"]), Decimal("0.01")) if meeiro and d.get("dividir_meeiro") else None)).fetchone()["id"]
+            lid = lid or novo  # as outras parcelas apontam para a primeira
         if d["quantidade"]:
             qtd, preco = Decimal(d["quantidade"]), Decimal(d["preco_unitario"])
             if d["categoria"] == "Venda de café" and d["unidade"] in ("saca", "kg"):
@@ -663,6 +740,9 @@ def confirmar(con, r, pessoa, m):
     try:
         if gravar(con, r["id"], "aguardando", pessoa, para):
             reagir(para, m["wamid"], "✅")
+            if r["dados"].get("meeiro_acao") and pode_consultar(pessoa):  # como ficou a conta dele depois disso
+                v = con.execute("SELECT * FROM vw_meeiro WHERE nome=%s", (r["dados"]["meeiro"],)).fetchone()
+                enviar_texto(para, f"🤝 *Conta {do_meeiro(v['nome'])} agora:*\n" + "\n".join(saldos_do_meeiro(con, v)))
         else:
             enviar_texto(para, "👌 Esse aí já estava resolvido. Não mudei nada.")
     except UniqueViolation:
@@ -691,27 +771,29 @@ def clique(con, pessoa, m, botao, hoje):
     if acao == "cafe":  # o toque ja abre mais 24 horas no WhatsApp; se tinha pedido para parar, volta a receber
         con.execute("UPDATE pessoas SET recebe_cafe=true WHERE id=%s AND NOT recebe_cafe", (pessoa["id"],))
         return reagir(para, m["wamid"], "👍")
-    if acao not in ("ok", "ed", "no", "ap", "re", "del", "fica", "de", "faz", "ve", "lista") or not num.isdigit():
+    if acao not in ("ok", "ed", "no", "ap", "re", "del", "fica", "de", "faz", "me", "ve", "vm", "dm", "lista") or not num.isdigit():
         return
     if acao == "lista":
         return desfazer(con, pessoa, para)
-    if acao == "ve":  # escolheu na lista do que apagar
-        u = pode_apagar(con, pessoa, lid=int(num))
-        return perguntar_apagar(para, pessoa, u[0], outros=False) if u else enviar_texto(para, "👌 Esse já estava apagado.")
-    if acao in ("del", "fica"):
-        if acao == "fica":
-            return reagir(para, m["wamid"], "👍")
+    if acao == "fica":
+        return reagir(para, m["wamid"], "👍")
+    if acao in ("ve", "vm", "del", "dm"):  # escolheu na lista do que apagar, ou confirmou que quer apagar
+        cacau = acao in ("vm", "dm")
+        u = next(iter(pode_apagar(con, pessoa, lid=int(num), tipo="m" if cacau else "l")), None)
+        if not u:
+            return enviar_texto(para, "👌 Esse já estava apagado.")
+        if acao in ("ve", "vm"):
+            return perguntar_apagar(para, pessoa, u, outros=False)
         with con.transaction():
-            n = con.execute("""UPDATE lancamentos SET status='cancelado'
-                               WHERE id=%s AND status='confirmado' AND (lancado_por_id=%s OR %s)""",
-                            (int(num), pessoa["id"], pessoa["admin"])).rowcount
+            if cacau:
+                n = con.execute("UPDATE meeiro_cacau SET status='cancelado' WHERE id=%s AND status='confirmado'", (u["id"],)).rowcount
+            else:  # numa compra parcelada saem todas as parcelas
+                n = con.execute("UPDATE lancamentos SET status='cancelado' WHERE (id=%s OR compra_id=%s) AND status='confirmado'",
+                                (u["id"], u["id"])).rowcount
             if n:
-                l = con.execute("""
-                    SELECT c.grupo, c.nome AS categoria, l.valor, l.data, l.descricao, b.nome AS beneficiario, p.nome AS dono
-                      FROM lancamentos l JOIN categorias c ON c.id=l.categoria_id JOIN pessoas p ON p.id=l.lancado_por_id
-                      LEFT JOIN pessoas b ON b.id=l.beneficiario_id WHERE l.id=%s""", (int(num),)).fetchone()
-                registrar(con, pessoa, para, "apagou", l, lancamento_id=int(num),
-                          detalhe=f"lançado por {l['dono']}" if l["dono"] != pessoa["nome"] else None)
+                extra = [f"{quantidade_br(u['kg'])} kg"] if cacau else [f"{u['parcelas']} parcelas"] if u["parcelas"] > 1 else []
+                extra += [f"lançado por {u['dono']}"] if u["dono"] != pessoa["nome"] else []
+                registrar(con, pessoa, para, "apagou", u, lancamento_id=None if cacau else u["id"], detalhe=", ".join(extra) or None)
         return reagir(para, m["wamid"], "🗑️") if n else enviar_texto(para, "👌 Esse já estava apagado.")
 
     r = rascunho(con, int(num))
@@ -749,12 +831,19 @@ def clique(con, pessoa, m, botao, hoje):
         return
     if r["estado"] not in ("aguardando", "corrigindo"):
         return enviar_texto(para, "👌 Esse aí já estava resolvido. Não mudei nada.")
-    if acao in ("de", "faz"):
+    if acao in ("de", "faz", "me"):
         if r["estado"] != "corrigindo" or not pergunta_faltando(r["dados"], []):
             return enviar_texto(para, "👆 Isso já foi respondido. Use os botões do resumo mais novo.")
         if acao == "faz":
             return corrigir(con, r, pessoa, m, "Não é retirada nem gasto da casa. É gasto da fazenda (custeio).", hoje)
-        p = con.execute("SELECT nome FROM pessoas WHERE id=%s AND ativo", (int(extra) if extra.isdigit() else 0,)).fetchone()
+        quem = int(extra) if extra.isdigit() else 0
+        if acao == "me":
+            q = con.execute("SELECT nome FROM meeiros WHERE id=%s AND ativo", (quem,)).fetchone()
+            if q and not r["dados"].get("meeiro"):
+                con.execute("UPDATE bot_rascunhos SET dados=dados || %s, atualizado_em=now() WHERE id=%s", (Jsonb({"meeiro": q["nome"]}), r["id"]))
+                apresentar(con, rascunho(con, r["id"]), pessoa, para, hoje)
+            return
+        p = con.execute("SELECT nome FROM pessoas WHERE id=%s AND ativo", (quem,)).fetchone()
         if p:
             con.execute("UPDATE bot_rascunhos SET dados=dados || %s, atualizado_em=now() WHERE id=%s",
                         (Jsonb({"beneficiario": p["nome"], "duvida": None}), r["id"]))
@@ -783,7 +872,7 @@ def corrigir(con, r, pessoa, m, texto, hoje):
     somar_tokens(con, m, te, ts)
     if not saida["lancamentos"]:
         return enviar_texto(m["de"], "🤔 Não entendi a correção. Escreva só o que muda, por exemplo: o valor é 380")
-    novo = normalizar(saida["lancamentos"][0], cats, gente, hoje)
+    novo = normalizar(saida["lancamentos"][0], cats, gente, hoje, meeiros_ativos(con))
     con.execute("UPDATE bot_rascunhos SET dados=%s, texto=concat_ws(E'\\n', texto, %s::text), atualizado_em=now() "
                 "WHERE id=%s", (Jsonb(novo), texto, r["id"]))
     registrar(con, pessoa, m["de"], "corrigiu", novo, r["id"], detalhe=texto[:300])
@@ -822,7 +911,7 @@ def novo_lancamento(con, pessoa, m, texto, media_id, hoje):
                     INSERT INTO bot_rascunhos (pessoa_id, wamid_origem, item, texto, dados, comprovante_path, comprovante_hash)
                     VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
                                        (pessoa["id"], m["wamid"], i, texto or None,
-                                        Jsonb(d := normalizar(it, cats, gente, hoje)), rel, h)).fetchone()["id"])
+                                        Jsonb(d := normalizar(it, cats, gente, hoje, meeiros_ativos(con))), rel, h)).fetchone()["id"])
                 registrar(con, pessoa, para, "mandou foto" if media_id else "mandou", d, ids[-1], detalhe=texto[:300] or None)
         for i in ids:
             apresentar(con, rascunho(con, i), pessoa, para, hoje)
@@ -841,20 +930,39 @@ PEDE_APAGAR = re.compile(r"(quero |queria |preciso |pode |da pra |como )?"
                          r"(apag(ar?|o)|exclu(ir?|o)|delet(ar?|o)|desfa(z|zer|co))\b")
 
 
-def pode_apagar(con, pessoa, lid=None, so_dela=False, quantos=1):
-    """Lancamentos salvos que a pessoa pode apagar, do mais novo para o mais velho. Administrador pode os de todos."""
-    return con.execute("""SELECT l.id, l.data, l.valor, l.descricao, c.nome AS categoria, p.nome AS dono
-                            FROM lancamentos l JOIN categorias c ON c.id=l.categoria_id JOIN pessoas p ON p.id=l.lancado_por_id
-                           WHERE l.status='confirmado' AND (l.lancado_por_id=%s OR %s) AND (%s::int IS NULL OR l.id=%s)
-                           ORDER BY l.id DESC LIMIT %s""",
-                       (pessoa["id"], pessoa["admin"] and not so_dela, lid, lid, quantos)).fetchall()
+def pode_apagar(con, pessoa, lid=None, tipo="l", so_dela=False, quantos=1):
+    """O que a pessoa pode apagar, do mais novo para o mais velho: lancamentos (tipo l) e cacau do meeiro (tipo m).
+    Compra parcelada aparece uma vez so, com o total. Administrador pode apagar os de todos."""
+    return con.execute("""
+        SELECT * FROM (
+          SELECT 'l' AS tipo, l.id, coalesce(l.data_compra, l.data) AS data, coalesce(l.parcelas, 1) AS parcelas, NULL::numeric AS kg,
+                 l.valor + coalesce((SELECT sum(x.valor) FROM lancamentos x WHERE x.compra_id=l.id AND x.status='confirmado'), 0) AS valor,
+                 l.descricao, c.nome AS categoria, c.grupo, b.nome AS beneficiario, p.nome AS dono, l.lancado_por_id, l.criado_em
+            FROM lancamentos l JOIN categorias c ON c.id=l.categoria_id JOIN pessoas p ON p.id=l.lancado_por_id
+            LEFT JOIN pessoas b ON b.id=l.beneficiario_id
+           WHERE l.status='confirmado' AND l.compra_id IS NULL
+          UNION ALL
+          SELECT 'm', k.id, k.data, 1, k.kg, NULL,
+                 'Cacau ' || CASE k.acao WHEN 'colheu' THEN 'colhido' WHEN 'levou' THEN 'que ficou com o meeiro' ELSE 'entregue à fazenda' END
+                   || CASE WHEN q.nome='Meeiro' THEN '' ELSE ' (' || q.nome || ')' END,
+                 'Meeiro', 'meeiro', NULL, p.nome, k.lancado_por_id, k.criado_em
+            FROM meeiro_cacau k JOIN meeiros q ON q.id=k.meeiro_id JOIN pessoas p ON p.id=k.lancado_por_id
+           WHERE k.status='confirmado') u
+         WHERE (lancado_por_id=%s OR %s) AND (%s::int IS NULL OR (id=%s AND tipo=%s))
+         ORDER BY criado_em DESC, id DESC LIMIT %s""",
+                       (pessoa["id"], pessoa["admin"] and not so_dela, lid, lid, tipo, quantos)).fetchall()
+
+
+def quanto_foi(u):
+    return f"{quantidade_br(u['kg'])} kg" if u["kg"] else reais(u["valor"]) + (f" em {u['parcelas']}x" if u["parcelas"] > 1 else "")
 
 
 def perguntar_apagar(para, pessoa, u, outros):
     de = f"\n👤 Lançado por {u['dono']}" if pessoa["admin"] else ""
-    enviar_botoes(para, f"🗑️ Apagar este lançamento?\n\n*{reais(u['valor'])}* · {u['descricao'] or u['categoria']}\n"
-                        f"📅 {u['data']:%d/%m/%Y}\n{ICONE_CATEGORIA.get(u['categoria'], '🏷️')} {u['categoria']}{de}",
-                  [(f"del:{u['id']}", "🗑️ Apagar"), (f"fica:{u['id']}", "👍 Deixar como está")]
+    todas = f"\n🗓️ Apaga as {u['parcelas']} parcelas" if u["parcelas"] > 1 else ""
+    enviar_botoes(para, f"🗑️ Apagar este lançamento?\n\n*{quanto_foi(u)}* · {u['descricao'] or u['categoria']}\n"
+                        f"📅 {u['data']:%d/%m/%Y}\n{ICONE_CATEGORIA.get(u['categoria'], '🏷️')} {u['categoria']}{todas}{de}",
+                  [(f"{'dm' if u['kg'] else 'del'}:{u['id']}", "🗑️ Apagar"), (f"fica:{u['id']}", "👍 Deixar como está")]
                   + ([("lista:1", "📋 Ver outros")] if outros else []))
 
 
@@ -871,8 +979,8 @@ def desfazer(con, pessoa, para, texto=""):
             return perguntar_apagar(para, pessoa, dela[0], outros=len(todos) > 1)
     if len(todos) == 1 and not abertos:
         return perguntar_apagar(para, pessoa, todos[0], outros=False)
-    linhas = [(f"no:{r['id']}", "⏳ " + reais(r["dados"]["valor"] or 0), f"Ainda não salvo · {r['dados']['descricao']}") for r in abertos]
-    linhas += [(f"ve:{u['id']}", f"{ICONE_CATEGORIA.get(u['categoria'], '🏷️')} {reais(u['valor'])}", f"{u['data']:%d/%m} · " + (f"{u['dono']} · " if pessoa["admin"] else "")
+    linhas = [(f"no:{r['id']}", "⏳ " + (f"{quantidade_br(r['dados']['kg'])} kg" if r["dados"].get("kg") else reais(r["dados"]["valor"] or 0)), f"Ainda não salvo · {r['dados']['descricao']}") for r in abertos]
+    linhas += [(f"{'vm' if u['kg'] else 've'}:{u['id']}", f"{ICONE_CATEGORIA.get(u['categoria'], '🏷️')} {quanto_foi(u)}", f"{u['data']:%d/%m} · " + (f"{u['dono']} · " if pessoa["admin"] else "")
                 + (u["descricao"] or u["categoria"])) for u in todos]
     enviar(para, {"type": "interactive", "interactive": {
         "type": "list", "body": {"text": "🗑️ Qual lançamento você quer apagar? Toque em *Escolher*."},
@@ -882,6 +990,149 @@ def desfazer(con, pessoa, para, texto=""):
 
 ICONES = {"confirmou": "✅", "apagou": "🗑️", "corrigiu": "✏️", "cancelou antes de salvar": "❌", "mandou": "📩",
           "mandou foto": "📷", "aprovou a categoria": "✅", "recusou a categoria": "🚫", "perguntou": "❓"}
+
+
+# --------------------------------------------------------------------- meeiro do cacau
+
+ACOES_MEEIRO = {"colheu": "Colheita", "levou": "Ficou com o meeiro", "devolveu": "Entregue à fazenda"}
+QUILOS = {"kg": 1, "arroba": 15, "saca": 60}  # no cacau, arroba de 15 kg e saca de 60 kg
+
+
+def meeiros_ativos(con):
+    return [r["nome"] for r in con.execute("SELECT nome FROM meeiros WHERE ativo ORDER BY nome")]
+
+
+def o_meeiro(nome):
+    """Enquanto ninguem disser o nome dele com /meeiro, fica "o meeiro"."""
+    return "o meeiro" if nome == "Meeiro" else nome
+
+
+def do_meeiro(nome):
+    return "do meeiro" if nome == "Meeiro" else f"de {nome}"
+
+
+def parte_do_meeiro(con, nome):
+    return con.execute("SELECT parte FROM meeiros WHERE nome=%s", (nome,)).fetchone()["parte"]
+
+
+def centavos(v):
+    return Decimal(v).quantize(Decimal("0.01"), ROUND_HALF_UP)
+
+
+def resumo_meeiro(con, d, hoje):
+    """Resumo de colheita ou de cacau que ficou com ele, antes de confirmar. Nao mexe em dinheiro."""
+    kg, dia, nome = Decimal(d["kg"]), date.fromisoformat(d["data"]), d["meeiro"]
+    avisos = [d["duvida"]] if d["duvida"] else []
+    if dia > hoje:
+        avisos.append("A data está no futuro. Confira.")
+    rep = con.execute("""SELECT 1 FROM meeiro_cacau k JOIN meeiros m ON m.id=k.meeiro_id WHERE k.status='confirmado'
+                         AND m.nome=%s AND k.acao=%s AND k.kg=%s AND k.data=%s""", (nome, d["meeiro_acao"], kg, dia)).fetchone()
+    if rep:
+        avisos.append("Parece repetido: já tem um igual nesse dia.")
+    quanto = f"{quantidade_br(kg)} kg"
+    if d["unidade"] != "kg":
+        um = Decimal(d["quantidade"]) == 1
+        quanto += f" ({quantidade_br(d['quantidade'])} {d['unidade'] if um else NOMES_UNID[d['unidade']]})"
+    linhas = [f"🤝 *Conta {do_meeiro(nome)}*"]
+    if d["meeiro_acao"] == "colheu":
+        dele = centavos(kg * parte_do_meeiro(con, nome))
+        linhas += [f"🍫 Colheita de *{quanto}* de cacau", f"➗ {quantidade_br(dele)} kg dele e {quantidade_br(kg - dele)} kg da fazenda"]
+    elif d["meeiro_acao"] == "levou":
+        linhas.append(f"🍫 Ele ficou com *{quanto}* de cacau")
+        if d["valor"]:
+            linhas.append(f"💰 Vendeu por {reais(d['valor'])}, e o dinheiro ficou com ele")
+    else:
+        linhas.append(f"🍫 Ele entregou *{quanto}* de cacau para a fazenda")
+    linhas.append(f"📅 {dia:%d/%m/%Y}")
+    linhas += ([""] + [f"⚠️ {a}" for a in avisos] if avisos else []) + ["", "👇 Está certo?"]
+    return "\n".join(linhas), bool(rep)
+
+
+def saldos_do_meeiro(con, v):
+    """As duas linhas que importam: quem deve cacau e quem deve dinheiro."""
+    kg, rs, linhas = v["saldo_kg"], v["saldo_rs"], []
+    if v["colheu"] or v["levou"] or v["devolveu"]:
+        p = con.execute("SELECT preco, dia FROM cotacao_outras WHERE produto='cacau' ORDER BY dia DESC LIMIT 1").fetchone()
+        vale = f"\n      vale uns {reais(round(abs(kg) * p['preco'] / 60))[:-3]}, no preço de {p['dia']:%d/%m}" if p and kg else ""
+        linhas.append((f"🔴 *Ele deve {quantidade_br(-kg)} kg para a fazenda*" if kg < 0 else
+                       f"🟢 *A fazenda deve {quantidade_br(kg)} kg para ele*" if kg > 0 else "✅ *Cacau acertado*") + vale)
+    if v["gastos"] or v["pagou"]:
+        linhas.append(f"🔴 *Ele deve {reais(-rs)} dos gastos divididos*" if rs < 0 else
+                      f"🟢 *Ele pagou {reais(rs)} a mais nos gastos*" if rs > 0 else "✅ *Gastos acertados*")
+    return linhas
+
+
+def conta_meeiro(con, nome):
+    v = con.execute("SELECT * FROM vw_meeiro WHERE nome=%s", (nome,)).fetchone()
+    t = f"🤝 *Conta {do_meeiro(nome)}*\n"
+    if not (v["colheu"] or v["levou"] or v["devolveu"] or v["gastos"] or v["pagou"]):
+        return t + "\n📭 Ainda não tem nada anotado."
+    if v["colheu"] or v["levou"] or v["devolveu"]:
+        t += f"\n🍫 Cacau colhido: {quantidade_br(v['colheu'])} kg\n➗ Parte dele: {quantidade_br(v['parte_kg'])} kg" \
+             f"\n📤 Já ficou com: {quantidade_br(v['levou'])} kg"
+        if v["devolveu"]:
+            t += f"\n📥 Entregou para a fazenda: {quantidade_br(v['devolveu'])} kg"
+        t += "\n"
+    if v["gastos"] or v["pagou"]:
+        t += f"\n💸 Gastos divididos: {reais(v['gastos'])}\n➗ Parte dele: {reais(v['parte_rs'])}\n💵 Já pagou: {reais(v['pagou'])}\n"
+    return t + "\n" + "\n".join(saldos_do_meeiro(con, v))
+
+
+def comando_meeiro(con, pessoa, para, resto):
+    """/meeiro mostra a conta; /meeiro Jose da o nome ou cadastra mais um; /meeiro tirar Jose."""
+    nomes = meeiros_ativos(con)
+    tirar = re.fullmatch(r"(?:tirar|remover)\s+(.+)", resto, re.I)
+    if tirar:
+        alvo = next((n for n in nomes if n.casefold() == tirar[1].strip().casefold()), None)
+        if not alvo:
+            return enviar_texto(para, "🔍 Não achei esse meeiro. Veja em /meeiro")
+        if len(nomes) == 1:
+            return enviar_texto(para, "👌 É o único meeiro cadastrado. Cadastre o outro antes, com /meeiro e o nome.")
+        con.execute("UPDATE meeiros SET ativo=false WHERE nome=%s", (alvo,))
+        registrar(con, pessoa, para, "tirou o meeiro", detalhe=alvo)
+        return enviar_texto(para, f"🚫 *{alvo}* não aparece mais. O que já foi anotado continua guardado.")
+    if resto:
+        nome = limpo(resto, 40)
+        if nome.casefold() in [n.casefold() for n in nomes]:
+            return enviar_texto(para, f"👌 *{nome}* já está cadastrado.")
+        if con.execute("SELECT 1 FROM meeiros WHERE lower(nome)=lower(%s)", (nome,)).fetchone():
+            con.execute("UPDATE meeiros SET ativo=true WHERE lower(nome)=lower(%s)", (nome,))
+        elif nomes == ["Meeiro"]:
+            con.execute("UPDATE meeiros SET nome=%s WHERE nome='Meeiro'", (nome,))
+        else:
+            con.execute("INSERT INTO meeiros (nome) VALUES (%s)", (nome,))
+        registrar(con, pessoa, para, "cadastrou meeiro", detalhe=nome)
+        return enviar_texto(para, f"✅ *{nome}* cadastrado como meeiro do cacau, na metade.")
+    for n in nomes:
+        enviar_texto(para, conta_meeiro(con, n))
+    if nomes == ["Meeiro"]:
+        enviar_texto(para, "✏️ Para pôr o nome dele, escreva */meeiro* e o nome.")
+
+
+# --------------------------------------------------------------------- parcelas
+
+def mais_meses(d, n):
+    m = d.month - 1 + n
+    ini = date(d.year + m // 12, m % 12 + 1, 1)
+    ultimo = (ini + timedelta(days=32)).replace(day=1) - timedelta(days=1)
+    return ini.replace(day=min(d.day, ultimo.day))
+
+
+def dividir_parcelas(d):
+    """[(dia, valor)] de cada parcela. Sem data dita, a primeira cai um mes depois da compra. Centavo que sobra vai na primeira."""
+    n, total, compra = d.get("parcelas") or 1, Decimal(d["valor"]), date.fromisoformat(d["data"])
+    if n == 1:
+        return [(compra, total)]
+    uma = (total / n).quantize(Decimal("0.01"), ROUND_DOWN)
+    primeira = date.fromisoformat(d["primeira_parcela"]) if d.get("primeira_parcela") else mais_meses(compra, 1)
+    return [(mais_meses(primeira, i), uma + (total - uma * n if i == 0 else 0)) for i in range(n)]
+
+
+def texto_parcelas(ps):
+    dias = [f"{dia:%d/%m}" for dia, _ in ps]
+    quando = ", ".join(dias[:-1]) + " e " + dias[-1] if len(ps) <= 4 else f"de {ps[0][0]:%d/%m/%y} a {ps[-1][0]:%d/%m/%y}"
+    primeira = f" (a primeira, {reais(ps[0][1])})" if ps[0][1] != ps[-1][1] else ""
+    return f"🗓️ {len(ps)}x de *{reais(ps[-1][1])}*{primeira}: {quando}\n      cada uma entra nas contas no dia dela"
 
 
 # --------------------------------------------------------------------- consultas
@@ -899,25 +1150,27 @@ NOMES_DIVISAO = {"categoria": "por categoria", "pessoa": "por pessoa", "quem_lan
                  "atividade": "por atividade", "mes": "mês a mês", "loja": "por loja ou comprador", "pagamento": "por forma de pagamento"}
 SEM_ACENTO_SQL = "translate(lower({}), 'áàâãäéêëíïóôõöúüç', 'aaaaaeeeiioooouuc')"
 EXEMPLOS = ("📊 quanto gastei este mês?\n⛽ quanto foi de diesel em novembro?\n🏷️ com o que mais gastei este ano?\n"
-            "👤 quanto cada um retirou?\n☕ quantas sacas vendi este ano?\n📋 quais foram os últimos gastos?")
+            "👤 quanto cada um retirou?\n☕ quantas sacas vendi este ano?\n📋 quais foram os últimos gastos?\n"
+            "🗓️ quais parcelas ainda faltam?\n🤝 quanto o meeiro deve?")
 
 
-def esquema_consulta(cats, ativ, gente):
+def esquema_consulta(cats, ativ, gente, meeiros=()):
     def um(opcoes):
         return {"type": "string", "enum": opcoes}
     campos = {
-        "tipo": um(["resumo", "total", "dividir", "lista", "vendas", "fora"]),
+        "tipo": um(["resumo", "total", "dividir", "lista", "vendas", "a_vencer", "meeiro", "fora"]),
         "grupos": {"type": "array", "items": um(GRUPOS)},
         "categorias": {"type": "array", "items": um([c["nome"] for c in cats])},
         "atividade": um(ativ + ["todas"]), "beneficiario": um(gente + ["todos"]), "lancado_por": um(gente + ["todos"]),
         "forma_pagamento": um(FORMAS + ["todas"]), "palavra": {"type": "string"},
         "periodo": um(PERIODOS), "de": {"type": "string"}, "ate": {"type": "string"},
         "dividir_por": um(list(DIVISOES) + ["nada"]), "ordem": um(["recentes", "maiores"]),
+        "meeiro": um([*meeiros, "todos"]),
     }
     return {"type": "object", "additionalProperties": False, "required": list(campos), "properties": campos}
 
 
-def instrucoes_consulta(cats, ativ, gente, hoje, quem):
+def instrucoes_consulta(cats, ativ, gente, hoje, quem, meeiros=()):
     lista = "\n".join(f"- {c['nome']} ({c['grupo']})" for c in cats)
     return f"""Você transforma a pergunta de alguém da família em uma consulta às contas da fazenda. Não responda à pergunta e não faça contas: só preencha os filtros. Quem procura e soma é o banco de dados.
 
@@ -926,7 +1179,7 @@ Hoje é {DIAS[hoje.weekday()]}, {hoje:%Y-%m-%d}. Quem perguntou: {quem}.
 Categorias (grupo):
 {lista}
 
-Pessoas da família: {', '.join(gente)}. Atividades: {', '.join(ativ)}.
+Pessoas da família: {', '.join(gente)}. Atividades: {', '.join(ativ)}. Meeiros do cacau: {', '.join(meeiros)}.
 
 tipo:
 - resumo: quanto entrou, saiu e sobrou; saldo; lucro; "como estão as contas".
@@ -934,7 +1187,9 @@ tipo:
 - dividir: um valor para cada categoria, pessoa, atividade, mês, loja ou forma de pagamento ("com o que mais gastei", "quanto cada um retirou").
 - lista: ver os lançamentos um por um ("últimos gastos", "maior gasto", "já lancei a energia?").
 - vendas: quantidade vendida ou preço médio de venda (sacas, arrobas, quilos, cabeças).
-- fora: o que os lançamentos não respondem, como previsão, conselho, preço de mercado, clima, contas a vencer, dinheiro que tem no banco, ou quem apagou ou corrigiu algo.
+- a_vencer: parcelas que ainda vão cair ("o que falta pagar?", "quanto ainda devo de parcela?").
+- meeiro: a conta do meeiro do cacau: quanto foi colhido, quanto ele levou, quem deve para quem.
+- fora: o que os lançamentos não respondem, como previsão, conselho, preço de mercado, clima, dinheiro que tem no banco, ou quem apagou ou corrigiu algo.
 
 Filtros:
 - grupos: gasto, despesa ou custo da fazenda é custeio e investimento. Entrada, venda ou recebimento é receita. Dinheiro que alguém pegou para si e gasto da casa é retirada. "Tudo que saiu" é custeio, investimento e retirada. Deixe vazio no resumo.
@@ -943,8 +1198,9 @@ Filtros:
 - beneficiario: quem ficou com o dinheiro de uma retirada. "Quanto eu tirei" é quem perguntou. Gasto da casa é Casa. Senão, todos.
 - lancado_por: só quando perguntarem o que uma pessoa lançou ou mandou. Senão, todos.
 - palavra: nome de loja, trabalhador, comprador ou coisa que não seja categoria nem pessoa da família, em uma palavra no singular ("trator", "cooperativa"). Senão, vazio.
-- periodo: o que a pergunta disser. Mês pelo nome, ano ou intervalo específico é datas, com de e ate em AAAA-MM-DD; se faltar o ano, use o mais recente que já passou. Se a pergunta não falar de tempo, use este_mes para resumo e total, e tudo para lista. Fora de datas, deixe de e ate vazios.
+- periodo: o que a pergunta disser. Mês pelo nome, ano ou intervalo específico é datas, com de e ate em AAAA-MM-DD; se faltar o ano, use o mais recente que já passou. Se a pergunta não falar de tempo, use este_mes para resumo e total, e tudo para lista e a_vencer. Fora de datas, deixe de e ate vazios.
 - dividir_por: só no tipo dividir. pessoa é de quem foi a retirada. Senão, nada.
+- meeiro: o nome, se disserem qual. Senão, todos.
 - ordem: maiores quando pedirem os maiores ou mais caros. Senão, recentes.
 
 A pergunta pode ter sido falada e transcrita por um programa, com palavras trocadas por outras de som parecido. Use o sentido."""
@@ -952,11 +1208,12 @@ A pergunta pode ter sido falada e transcrita por um programa, com palavras troca
 
 def entender_pergunta(con, quem, hoje, texto, antes=None):
     cats, ativ, gente = contexto(con)
+    meeiros = meeiros_ativos(con)
     partes = [{"type": "text", "text": f"A pergunta anterior desta pessoa, há poucos minutos, foi:\n<anterior>{antes}</anterior>\n"
                "Se a nova for continuação dela, aproveite os filtros que continuam valendo."}] if antes else []
-    c, te, ts = chamar_ia(instrucoes_consulta(cats, ativ, gente, hoje, quem),
+    c, te, ts = chamar_ia(instrucoes_consulta(cats, ativ, gente, hoje, quem, meeiros),
                               partes + [{"type": "text", "text": f"<pergunta>{texto}</pergunta>"}],
-                              esquema_consulta(cats, ativ, gente))
+                              esquema_consulta(cats, ativ, gente, meeiros))
     return c, cats, te, ts
 
 
@@ -1008,8 +1265,14 @@ def periodo(con, c, hoje):
     return None, None, "desde o começo"
 
 
+def vez(l):
+    return f" ({l['parcela']}/{l['parcelas']})" if l["parcelas"] else ""
+
+
 def consultar(con, c, cats, hoje):
     """Faz a conta no banco e devolve o texto da resposta. O titulo diz os filtros usados, para a pessoa conferir."""
+    if c["tipo"] == "meeiro":
+        return "\n\n".join(conta_meeiro(con, n) for n in meeiros_ativos(con) if c["meeiro"] in (n, "todos"))
     de, ate, quando = periodo(con, c, hoje)
     escolhidas = [k for k in cats if k["nome"] in c["categorias"]]
     grupos = {k["grupo"] for k in escolhidas} or set(c["grupos"])
@@ -1055,7 +1318,9 @@ def consultar(con, c, cats, hoje):
     if val["pal"]:
         onde.append(f"strpos({SEM_ACENTO_SQL.format('concat_ws(chr(32), descricao, contraparte, beneficiario, categoria)')}, %(pal)s) > 0")
         partes.append(f"“{limpo(c['palavra'], 40)}”")
-    base = "FROM vw_lancamentos WHERE " + " AND ".join(onde)
+    base = f"FROM {'vw_a_vencer' if tipo == 'a_vencer' else 'vw_lancamentos'} WHERE " + " AND ".join(onde)
+    if tipo == "a_vencer" and not (de or ate):
+        quando = "daqui para a frente"
 
     if escolhidas:
         icone = ICONE_CATEGORIA.get(escolhidas[0]["nome"], "🏷️")
@@ -1089,15 +1354,26 @@ def consultar(con, c, cats, hoje):
         return t + (f"\n\n🟢 *Sobrou {reais(s)}*" if s > 0 else f"\n\n🔴 *Saiu {reais(-s)} a mais do que entrou*" if s < 0
                     else "\n\n⚪ *Entrou o mesmo que saiu*")
 
-    if tipo == "vendas":
-        datas = " AND ".join(["l.status='confirmado'"] + (["l.data >= %(de)s"] if de else []) + (["l.data <= %(ate)s"] if ate else []))
+    if tipo == "a_vencer":
+        linhas = con.execute(f"SELECT *, count(*) OVER () AS n, sum(valor) OVER () AS total {base} ORDER BY data, id LIMIT 12", val).fetchall()
+        t = titulo("🗓️", "Ainda vai cair")
+        if not linhas:
+            return t + "\n👌 Nenhuma parcela pela frente."
+        for l in linhas:
+            t += f"\n{ICONE_CATEGORIA.get(l['categoria'], '🏷️')} {l['data']:%d/%m/%y} · *{reais(l['valor'])}*\n      {l['descricao'] or l['categoria']}{vez(l)}"
+        n = linhas[0]["n"]
+        return t + (f"\n▫️ e mais {n - len(linhas)}" if n > len(linhas) else "") + f"\n\n*Total: {reais(linhas[0]['total'])}*"
+
+    if tipo == "vendas":  # venda parcelada conta inteira no dia da venda
+        dia = "coalesce(l.data_compra, l.data)"
+        datas = " AND ".join(["l.status='confirmado'"] + ([f"{dia} >= %(de)s"] if de else []) + ([f"{dia} <= %(ate)s"] if ate else []))
         linhas = con.execute(f"""
             SELECT ativ, produto, unidade, sum(qtd) AS qtd, sum(total) AS total FROM (
               SELECT 'Café' AS ativ, coalesce(nullif(initcap(trim(v.tipo_cafe)), ''), 'Café') AS produto, 'saca' AS unidade,
-                     v.sacas AS qtd, l.valor AS total
+                     v.sacas AS qtd, CASE WHEN l.parcelas > 1 THEN v.sacas * v.preco_saca ELSE l.valor END AS total
                 FROM vendas_cafe v JOIN lancamentos l ON l.id=v.lancamento_id WHERE {datas}
               UNION ALL
-              SELECT a.nome, a.nome, v.unidade, v.quantidade, l.valor
+              SELECT a.nome, a.nome, v.unidade, v.quantidade, CASE WHEN l.parcelas > 1 THEN v.quantidade * v.preco_unitario ELSE l.valor END
                 FROM vendas_outras v JOIN lancamentos l ON l.id=v.lancamento_id JOIN atividades a ON a.id=l.atividade_id WHERE {datas}) x
              WHERE %(ativ)s = 'todas' OR ativ = %(ativ)s GROUP BY 1, 2, 3 ORDER BY total DESC""", val).fetchall()
         partes[:] = partes[:1] if c["atividade"] != "todas" else []
@@ -1119,7 +1395,7 @@ def consultar(con, c, cats, hoje):
         for l in linhas:
             oque = " · ".join(x for x in (l["descricao"] or l["categoria"], l["beneficiario"] if l["grupo"] == "retirada" else l["contraparte"]) if x)
             sinal = "+ " if l["grupo"] == "receita" and "receita" not in grupos else ""
-            t += f"\n{ICONE_CATEGORIA.get(l['categoria'], '🏷️')} {l['data']:%d/%m/%y} · *{sinal}{reais(l['valor'])}*\n      {oque}"
+            t += f"\n{ICONE_CATEGORIA.get(l['categoria'], '🏷️')} {l['data']:%d/%m/%y} · *{sinal}{reais(l['valor'])}*\n      {oque}{vez(l)}"
         n = linhas[0]["n"]
         return t + (f"\n\nMostrei {len(linhas)} de {n}. Os outros estão no painel." if n > len(linhas) else "")
 
@@ -1175,7 +1451,7 @@ def responder_pergunta(con, pessoa, m, texto, hoje):
     para = m["de"]
     if not pode_consultar(pessoa):
         return enviar_texto(para, "🔒 Ver as contas por aqui ainda não está liberado para você. Peça a quem cuida do sistema.\n"
-                                  "☕ Para o preço do café, escreva *café*.")
+                                  "📈 Para ver os preços do café, do cacau e do boi, escreva *preço*.")
     c, cats, te, ts = entender_pergunta(con, pessoa["nome"], hoje, texto, pergunta_anterior(con, pessoa))
     somar_tokens(con, m, te, ts)
     if c["tipo"] == "fora":
@@ -1274,9 +1550,9 @@ TIPOS_CAFE = [("conilon", r"tipo 7"), ("arabica_dura", r"\bdura\b"), ("arabica_r
 HORA_PADRAO = "11:00"   # de manha, para a familia lembrar de usar o bot
 DESISTE = timedelta(hours=4)  # se o PC ou a internet so voltar depois disso, naquele dia nao tem aviso
 JANELA = timedelta(hours=24)  # o WhatsApp so deixa mandar de graca para quem escreveu ha menos de 24 horas
-PEDE_CAFE = re.compile(r"\b(cafe|conilon|arabica)\b")
+PEDE_CAFE = re.compile(r"\b(cafe|conilon|arabica|cacau|boi|boi gordo|arroba)\b")
 PEDE_PRECO = re.compile(r"\b(cotac\w+|precos?|hoje|quanto (ta|esta|e)|como (ta|esta))\b")
-OUTRO_ASSUNTO = re.compile(r"\d|\b(pag|compr|vend|receb|gast|tir)")
+OUTRO_ASSUNTO = re.compile(r"\d|\b(pag|compr|vend|receb|gast|tir|meeir|colh|deve)")
 lendo_preco = threading.Lock()
 ultima_leitura = {"quando": 0.0, "ok": None, "erro": None}
 
@@ -1363,6 +1639,82 @@ def atualizar_precos(con, hoje, espera_min=0):
         ultima_leitura.update(ok=datetime.now(FUSO), erro=None)
 
 
+# Cacau e boi: outras duas paginas, cada uma com o seu erro. Uma falhar nao atrapalha as outras
+FONTES = {"cacau": ("CACAU_URL", "https://www.noticiasagricolas.com.br/cotacoes/cacau/cotacao-cacau-br"),
+          "boi": ("BOI_URL", "https://incaper.es.gov.br/mercado-agricola")}
+PRECO = r"(?:r\$\s*)?(\d{1,3}(?:\.\d{3})*,\d{1,2})"
+leituras = {f: {"quando": 0.0, "ok": None, "erro": None} for f in FONTES}
+
+
+def decimal_br(s):
+    return Decimal(s.replace(".", "").replace(",", "."))
+
+
+def dia_br(s, hoje):
+    d = datetime.strptime(s, "%d/%m/%Y").date()
+    if not hoje - timedelta(days=400) < d <= hoje:
+        raise ValueError(f"data estranha na pagina ({s})")
+    return d
+
+
+def texto_da_pagina(html):
+    t = Tabela()
+    t.feed(html)
+    return re.sub(r"\s+", " ", sem_acento(" ".join(t.texto)))
+
+
+def ler_cacau(html, hoje):
+    """Historico da "Cotacao Cacau BR" (fonte: Mercado do Cacau). Usa o convencional do ES, que sai por saca de 60 kg."""
+    partes = re.split(r"fechamento:?\s*(\d\d/\d\d/\d{4})", texto_da_pagina(html))
+    precos = {}
+    for dia, trecho in zip(partes[1::2], partes[2::2]):
+        m = re.search(rf"\bes\b {PRECO} \S+ (sc|saca|arroba|kg)\b", trecho.split("certificado")[0])
+        if m:
+            v = decimal_br(m[1]) * {"sc": 1, "saca": 1, "arroba": 4, "kg": 60}[m[2]]
+            if 200 <= v <= 20000:
+                precos[("cacau", dia_br(dia, hoje))] = v
+    if not precos:
+        raise ValueError("a pagina do cacau mudou de formato")
+    return precos
+
+
+def ler_boi(html, hoje):
+    """Levantamento diario do Incaper com os frigorificos. Guarda o preco medio da arroba."""
+    texto = texto_da_pagina(html)
+    dia = re.search(r"recebido pelo produtor\D{0,30}(\d\d/\d\d/\d{4})", texto)
+    precos = {}
+    for produto, nome in (("boi_castrado", "boi gordo castrado"), ("boi_inteiro", "boi gordo inteiro"), ("vaca", "vaca gorda")):
+        m = re.search(rf"{nome}\W+{PRECO} {PRECO} {PRECO}", texto)
+        if dia and m and 50 <= (v := decimal_br(m[2])) <= 3000:
+            precos[(produto, dia_br(dia[1], hoje))] = v
+    if not precos:
+        raise ValueError("a pagina do boi mudou de formato")
+    return precos
+
+
+def atualizar_outras(con, hoje, espera_min=0):
+    """Le o cacau e o boi e guarda. Nao le de novo antes de espera_min minutos."""
+    for fonte, ler in (("cacau", ler_cacau), ("boi", ler_boi)):
+        e = leituras[fonte]
+        if e["quando"] and time.monotonic() - e["quando"] < espera_min * 60:
+            continue
+        e["quando"] = time.monotonic()
+        try:
+            r = http.get(os.getenv(*FONTES[fonte]), timeout=20, follow_redirects=True,
+                         headers={"User-Agent": "Mozilla/5.0 (compatible; ProjetoFaturamento; uso familiar)"})
+            r.raise_for_status()
+            precos = ler(r.text, hoje)
+        except (httpx.HTTPError, ValueError) as erro:
+            e["erro"] = f"o site respondeu {erro.response.status_code}" if isinstance(erro, httpx.HTTPStatusError) else \
+                f"o site não respondeu ({limpo(erro, 120) or type(erro).__name__})" if isinstance(erro, httpx.HTTPError) else limpo(erro, 120)
+            log.warning("Nao li o preco do %s (%s)", fonte, e["erro"])
+            continue
+        for (produto, dia), v in precos.items():
+            con.execute("""INSERT INTO cotacao_outras AS c (produto, dia, preco) VALUES (%s,%s,%s)
+                           ON CONFLICT (produto, dia) DO UPDATE SET preco=EXCLUDED.preco WHERE c.preco <> EXCLUDED.preco""", (produto, dia, v))
+        e.update(ok=datetime.now(FUSO), erro=None)
+
+
 def dia_do_preco(con):
     return con.execute("SELECT max(dia) AS d FROM cotacao_cafe").fetchone()["d"]
 
@@ -1376,29 +1728,47 @@ def hora_br(h):
     return f"{h:%Hh%M}" if h.minute else f"{h.hour}h"
 
 
-def texto_cafe(con, dia, hoje):
-    linhas = con.execute("SELECT * FROM vw_cotacao_cafe WHERE dia=%s ORDER BY ordem", (dia,)).fetchall()
-    corpo = [f"☕ *{'Preço do café hoje' if dia == hoje else 'Último preço do café'}, {dia:%d/%m}*", ""]
-    for li in linhas:
-        dif = li["preco"] - li["preco_anterior"] if li["preco_anterior"] else None
-        mudou = "" if dif is None else " ➡️ igual" if not dif else \
-            f" {'⬆️ subiu' if dif > 0 else '⬇️ caiu'} R$ {quantidade_br(abs(dif))}"
-        corpo.append(f"*{li['tipo']}:* R$ {quantidade_br(li['preco'])}{mudou}")
-    antes = [li["dia_anterior"] for li in linhas if li["dia_anterior"]]
-    corpo += ["", "⚖️ Saca de 60 kg" + (f", comparado com {max(antes):%d/%m}" if antes else ""), "📍 Fonte: CCCV, de Vitória"]
-    return "\n".join(corpo)
+def mudou(li):
+    if not li["preco_anterior"]:
+        return ""
+    dif = li["preco"] - li["preco_anterior"]
+    return f" {'⬆️ subiu' if dif > 0 else '⬇️ caiu'} R$ {quantidade_br(abs(dif))}" if dif else " ➡️ igual"
+
+
+def texto_precos(con, dia, hoje):
+    """Cafe, cacau e boi numa mensagem so, cada um com o ultimo preco que saiu. dia = o do cafe."""
+    def quando(d):
+        return "hoje" if d == hoje else f"{d:%d/%m}"
+    corpo = ["📈 *Últimos preços*", "", f"☕ *Café*, saca de 60 kg ({quando(dia)})"]
+    for li in con.execute("SELECT * FROM vw_cotacao_cafe WHERE dia=%s ORDER BY ordem", (dia,)):
+        corpo.append(f"{li['tipo']}: *R$ {quantidade_br(li['preco'])}*{mudou(li)}")
+    # preco parado ha mais de 15 dias e site quebrado: melhor nao mostrar
+    outras = {r["produto"]: r for r in con.execute(
+        "SELECT DISTINCT ON (produto) * FROM vw_cotacao_outras WHERE dia BETWEEN %s AND %s ORDER BY produto, dia DESC",
+        (hoje - timedelta(days=15), hoje))}
+    fontes = ["CCCV (café)"]
+    if c := outras.get("cacau"):
+        corpo += ["", f"🍫 *Cacau*, saca de 60 kg ({quando(c['dia'])})", f"No ES: *R$ {quantidade_br(c['preco'])}*{mudou(c)}",
+                  f"      dá {reais(c['preco'] / 60)} o quilo"]
+        fontes.append("Mercado do Cacau")
+    bois = [outras[b] for b in ("boi_castrado", "boi_inteiro") if b in outras]
+    if bois:
+        corpo += ["", f"🐂 *Boi gordo*, arroba ({quando(max(b['dia'] for b in bois))})"]
+        corpo += [f"{b['nome'].split()[1].capitalize()}: *R$ {quantidade_br(b['preco'])}*{mudou(b)}" for b in bois]
+        fontes.append("Incaper (boi)")
+    return "\n".join(corpo + ["", "📍 Fontes: " + " e ".join([", ".join(fontes[:-1]), fontes[-1]] if len(fontes) > 1 else fontes)])
 
 
 def pediu_cafe(texto):
     """Reconhece "cafe", "cotacao", "quanto ta o conilon?"... sem gastar com a IA."""
     t = sem_acento(texto).strip(" .!?")
-    if t in ("cafe", "cotacao", "conilon", "arabica", "preco"):
+    if t in ("cafe", "cacau", "boi", "cotacao", "cotacoes", "conilon", "arabica", "preco", "precos"):
         return True
     return len(t) <= 60 and bool(PEDE_CAFE.search(t) and PEDE_PRECO.search(t)) and not OUTRO_ASSUNTO.search(t)
 
 
 def mandar_preco(para, texto):
-    enviar_botoes(para, texto, [("cafe:1", "☕ Quero amanhã")], "Para não receber, escreva: parar café")
+    enviar_botoes(para, texto, [("cafe:1", "☕ Quero amanhã")], "Para não receber, escreva: parar preços")
 
 
 def responder_cafe(con, pessoa, para, agora=None):
@@ -1410,7 +1780,7 @@ def responder_cafe(con, pessoa, para, agora=None):
         dia = dia_do_preco(con)
     if dia is None:
         return enviar_texto(para, "😕 Não consegui ver o preço do café agora. Tente de novo mais tarde.")
-    texto = texto_cafe(con, dia, hoje)
+    texto = texto_precos(con, dia, hoje)
     if dia != hoje and hoje.weekday() < 5:
         texto += "\n⏳ O de hoje ainda não saiu."
     if agora >= datetime.combine(hoje, hora, FUSO):
@@ -1434,6 +1804,8 @@ def aviso_cafe(con, agora):
     """Manda o ultimo preco uma vez por dia, todos os dias. Roda a cada poucos segundos pelo relogio."""
     hoje = agora.date()
     marcada = datetime.combine(hoje, hora_do_aviso(con), FUSO)
+    if 8 <= agora.hour < 22:
+        atualizar_outras(con, hoje, espera_min=120)
     if dia_do_preco(con) != hoje and 8 <= agora.hour < 22:
         atualizar_precos(con, hoje, espera_min=30 if hoje.weekday() < 5 else 240)
     # quem tocou no botao logo que recebeu tem a janela fechando na hora do aviso: esses saem 1 minuto antes de fechar
@@ -1450,7 +1822,7 @@ def aviso_cafe(con, agora):
     dia, falhou = dia_do_preco(con), False
     if dia is None:
         return
-    texto = texto_cafe(con, dia, hoje)
+    texto = texto_precos(con, dia, hoje)
     for p in vez:
         try:
             with con.transaction():  # sem internet, desfaz e tenta de novo na proxima volta
@@ -1476,16 +1848,19 @@ def comando_cafe(con, pessoa, para, resto):
         registrar(con, pessoa, para, "mudou a hora do café", detalhe=hora)
     agora, hora, dia = datetime.now(FUSO), hora_do_aviso(con), dia_do_preco(con)
     recebe = {p["id"] for p in quem_recebe(con, agora)}
-    linhas = [f"☕ *Preço do café*, todo dia às {hora_br(hora)}", "Vai sempre o último preço que saiu.", ""]
+    linhas = [f"📈 *Preços do café, do cacau e do boi*, todo dia às {hora_br(hora)}", "Vai sempre o último preço que saiu.", ""]
     for p in con.execute("SELECT * FROM pessoas WHERE ativo AND whatsapp IS NOT NULL ORDER BY nome"):
         linhas.append(f"✅ {p['nome']}" if p["id"] in recebe else
                       f"🔕 {p['nome']} (pediu para parar)" if not p["recebe_cafe"] else
                       f"⚪ {p['nome']} (precisa escrever *café*)")
     visto = dia and con.execute("SELECT visto_em FROM cotacao_cafe WHERE dia=%s", (dia,)).fetchone()["visto_em"].astimezone(FUSO)
-    linhas += ["", f"Último preço guardado: {dia:%d/%m}" + (f", apareceu às {visto:%H:%M}" if visto.date() == dia else "")
+    linhas += ["", f"*Último preço guardado*\nCafé: {dia:%d/%m}" + (f", apareceu às {visto:%H:%M}" if visto.date() == dia else "")
                if dia else "Nenhum preço guardado ainda"]
     if ultima_leitura["erro"]:
-        linhas.append(f"⚠️ A última leitura do site falhou: {ultima_leitura['erro']}")
+        linhas.append(f"⚠️ A última leitura do café falhou: {ultima_leitura['erro']}")
+    for r in con.execute("SELECT DISTINCT ON (produto) nome, dia FROM vw_cotacao_outras WHERE produto IN ('cacau','boi_castrado') ORDER BY produto DESC, dia DESC"):
+        linhas.append(f"{r['nome'].split()[0]}: {r['dia']:%d/%m}")
+    linhas += [f"⚠️ A última leitura do {f} falhou: {e['erro']}" for f, e in leituras.items() if e["erro"]]
     return enviar_texto(para, "\n".join(linhas))
 
 
@@ -1510,10 +1885,12 @@ def comando(con, pessoa, para, texto):
         return mostrar_log(con, para, resto)
     if cmd == "/backup":
         return enviar_texto(para, "💾 *Cópias de segurança*\n" + situacao_backup(con)[0])
-    if cmd in ("/cafe", "/café"):
+    if cmd in ("/cafe", "/café", "/precos", "/preços", "/preco", "/preço"):
         return comando_cafe(con, pessoa, para, resto)
     if cmd in ("/consulta", "/consultas"):
         return comando_consulta(con, pessoa, para, resto)
+    if cmd == "/meeiro":
+        return comando_meeiro(con, pessoa, para, resto)
     if cmd == "/pendentes":
         ids = [r["id"] for r in con.execute("SELECT id FROM bot_rascunhos WHERE estado='aguardando_admin' ORDER BY id")]
         if not ids:
@@ -1578,12 +1955,12 @@ def tratar(con, m):
             return comando(con, pessoa, para, texto)
         if simples in ("oi", "olá", "ola", "ajuda", "bom dia", "boa tarde", "boa noite", "menu"):
             return enviar_texto(para, AJUDA + (AJUDA_CONSULTA if pode_consultar(pessoa) else "") + (AJUDA_ADMIN if pessoa["admin"] and simples in ("ajuda", "menu") else ""))
-        if re.fullmatch(r"(parar?|pare|voltar?)( o| de mandar( o)?)? cafe", sem_acento(simples)):
+        if re.fullmatch(r"(parar?|pare|voltar?)( os?| as?| de mandar( os?| as?)?)? (cafe|precos?|cotac(ao|oes))", sem_acento(simples)):
             volta = simples.startswith("volt")
             con.execute("UPDATE pessoas SET recebe_cafe=%s WHERE id=%s", (volta, pessoa["id"]))
-            return enviar_texto(para, f"☕ Pronto! Volto a mandar o preço do café todo dia, às {hora_br(hora_do_aviso(con))}."
-                                if volta else "🔕 Pronto, não mando mais o preço do café todo dia. Para ver quando quiser, "
-                                              "escreva *café*. Para voltar a receber, escreva *voltar café*.")
+            return enviar_texto(para, f"📈 Pronto! Volto a mandar os preços todo dia, às {hora_br(hora_do_aviso(con))}."
+                                if volta else "🔕 Pronto, não mando mais os preços todo dia. Para ver quando quiser, "
+                                              "escreva *preço*. Para voltar a receber, escreva *voltar preços*.")
         if len(texto) <= 60 and PEDE_APAGAR.match(sem_acento(simples)):  # antes de tudo: no meio de uma correcao tambem vale
             return desfazer(con, pessoa, para, texto)
         if simples in SIM | NAO:
@@ -1778,7 +2155,7 @@ def teste():
         with banco.connection() as con:
             hoje = datetime.now(FUSO).date()
             saida, cats, gente, te, ts = entender(con, "Ana", hoje, frase)
-            d = normalizar(saida["lancamentos"][0], cats, gente, hoje)
+            d = normalizar(saida["lancamentos"][0], cats, gente, hoje, meeiros_ativos(con))
             print("Frase de teste:", frase)
             print(montar_resumo(con, d, hoje)[0])
             certo = d["valor"] == "350.00" and d["categoria"] == "Combustível" and \
@@ -1794,7 +2171,10 @@ def teste():
             if ultima_leitura["erro"] or not dia:
                 print(f"\nNao consegui ler o preco do cafe: {ultima_leitura['erro'] or 'pagina sem precos'}. Mande print.")
             else:
-                print("\n" + texto_cafe(con, dia, hoje) + "\n\nCAFE OK")
+                atualizar_outras(con, hoje)
+                print("\n" + texto_precos(con, dia, hoje) + "\n\nCAFE OK")
+                for fonte, e in leituras.items():
+                    print(f"{fonte.upper()} OK" if e["ok"] and not e["erro"] else f"Nao consegui ler o preco do {fonte}: {e['erro']}. O resto funciona. Mande print.")
             amostra = Path(__file__).with_name("voz_teste.ogg")
             print("\nTestando o audio (na primeira vez baixa o modelo de voz, uns 500 MB; pode demorar)...", flush=True)
             try:

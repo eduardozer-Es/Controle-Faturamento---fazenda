@@ -4,7 +4,7 @@ AQUI = os.path.dirname(os.path.abspath(__file__))
 pasta = tempfile.mkdtemp()
 env = {**os.environ, "BANCO": "host=127.0.0.1 port=5544 dbname=fazenda user=bot", "WHATSAPP_TOKEN": "TOKEN", "WHATSAPP_NUMERO_ID": "149",
        "META_APP_SECRET": "segredo", "WEBHOOK_SENHA": "senha", "IA_CHAVE": "k", "IA_MODELO": "modelo-de-teste", "IA_CABECALHO": "versao-da-api: 1", "IA_EMPRESA": "Empresa de IA", "IA_URL": "http://127.0.0.1:9100",
-       "GRAPH_URL": "http://127.0.0.1:9100/graph", "PASTA_COMPROVANTES": pasta, "COTACAO_URL": "http://127.0.0.1:9100/cccv", "RELOGIO": "0", "PASTA_MODELOS": tempfile.mkdtemp(), "PYTHONPATH": os.path.join(AQUI, "voz_falsa"), "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}
+       "GRAPH_URL": "http://127.0.0.1:9100/graph", "PASTA_COMPROVANTES": pasta, "COTACAO_URL": "http://127.0.0.1:9100/cccv", "CACAU_URL": "http://127.0.0.1:9100/cacau", "BOI_URL": "http://127.0.0.1:9100/boi", "RELOGIO": "0", "PASTA_MODELOS": tempfile.mkdtemp(), "PYTHONPATH": os.path.join(AQUI, "voz_falsa"), "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}
 os.environ.update(NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
 logf = open("/tmp/bot.log", "w")
 def sobe():
@@ -161,7 +161,7 @@ try:
     fala(texto="x", quebra=1); ok("modelo travou: avisa", "Não consegui ouvir" in corpo(ultimas()[0])); texto("oi"); ok("e o bot continua de pe", "foto do comprovante" in corpo(ultimas()[0]) and len(ctl()["pedidos"]) == n)
     ok("baixa o modelo uma vez so", open(env["PASTA_MODELOS"] + "/baixado").read() == "x")
     # data de outra safra
-    ctl(ia=[dict(descricao="Adubo", valor=10, data="2027-08-02", categoria="Frete")]); texto("x"); e = ultimas()[0]; ok("data futura avisa", "futuro" in corpo(e)); toca(e, 0); ok("cria a safra nova", q("SELECT safra FROM vw_lancamentos ORDER BY id DESC LIMIT 1")[0]["safra"] == "2027/28")
+    ctl(ia=[dict(descricao="Adubo", valor=10, data="2027-08-02", categoria="Frete")]); texto("x"); e = ultimas()[0]; ok("data futura avisa", "futuro" in corpo(e)); toca(e, 0); ok("cria a safra nova", q("SELECT s.nome FROM lancamentos l JOIN safras s ON s.id=l.safra_id ORDER BY l.id DESC LIMIT 1")[0]["nome"] == "2027/28" and not q("SELECT 1 FROM vw_lancamentos WHERE valor=10") and q("SELECT 1 FROM vw_a_vencer WHERE valor=10"))
     # IA fora do ar: tenta de novo; depois avisa
     ctl(falhas=1, ia=[dict(descricao="Luz", valor=60, data=hoje, categoria="Energia elétrica")]); texto("60 luz"); ok("IA falhou uma vez e recuperou", "R$ 60,00" in corpo(ultimas()[0]))
     ctl(falhas=9); texto("70 luz"); ok("IA fora do ar avisa", "fora do ar" in corpo(ultimas()[0])); ctl(falhas=0)
@@ -202,18 +202,18 @@ try:
     for nome, h in (("sem tabela", "<html>em manutencao</html>"), ("sem conilon", F.pagina_cccv("Maio de 2027", {}, "<td>Bebida dura</td><td>Bebida rio</td>"))):
         try: LI(h, date(2027, 5, 5)); ok("pagina mudada da erro: " + nome, False)
         except ValueError: ok("pagina mudada da erro: " + nome, True)
-    ok("reconhece quem pede o preco", all(map(A.pediu_cafe, ("café", "Café?", "CAFE", "cotação", "cotação do café", "quanto tá o café hoje?", "Qual o preço do conilon", "como está o arábica", "preço do café hoje"))))
-    errados = [t for t in ("vendi 10 sacas de café a 900", "paguei o café hoje", "comprei café hoje", "adubo do café", "quanto gastei com café", "pago café", "café 50", "recebi do café hoje", "quanto recebi de café") if A.pediu_cafe(t)]
+    ok("reconhece quem pede o preco", all(map(A.pediu_cafe, ("café", "Café?", "CAFE", "cotação", "cotação do café", "quanto tá o café hoje?", "Qual o preço do conilon", "como está o arábica", "preço do café hoje", "cacau", "Boi", "preço", "quanto tá o cacau?", "cotação do boi", "quanto está a arroba do boi hoje"))))
+    errados = [t for t in ("vendi 10 sacas de café a 900", "paguei o café hoje", "comprei café hoje", "adubo do café", "quanto gastei com café", "pago café", "café 50", "recebi do café hoje", "quanto recebi de café", "como está o meeiro do cacau", "colhi cacau hoje", "quanto o meeiro deve de cacau") if A.pediu_cafe(t)]
     ok("nao confunde com lancamento", not errados, errados)
 
     # conversa
     n = len(ctl()["pedidos"]); texto("café"); ok("site fora do ar e nada guardado", "Não consegui ver" in corpo(ultimas()[0]))
     with A.banco.connection() as con:
         q("INSERT INTO cotacao_cafe VALUES ('2026-12-23',806,1594,1147),('2026-12-24',804.5,1605,1147) RETURNING 1")
-        c = A.texto_cafe(con, date(2026, 12, 24), date(2026, 12, 24)); print(c, "\n")
-        ok("mensagem com subiu, caiu e igual", "Preço do café hoje, 24/12" in c and "Conilon:* R$ 804,50 ⬇️ caiu R$ 1,50" in c and "*Arábica:* R$ 1.605 ⬆️ subiu R$ 11" in c and "dura" not in c and "rio" not in c and "comparado com 23/12" in c)
-        q("INSERT INTO cotacao_cafe VALUES ('2026-12-25',804.5,1605,1147) RETURNING 1"); ok("preco igual ao do dia anterior", A.texto_cafe(con, date(2026, 12, 25), date(2026, 12, 25)).count("➡️ igual") == 2); q("DELETE FROM cotacao_cafe WHERE dia='2026-12-25' RETURNING 1")
-        ok("preco velho nao diz que e de hoje", "Último preço do café, 24/12" in A.texto_cafe(con, date(2026, 12, 24), date(2026, 12, 25)))
+        c = A.texto_precos(con, date(2026, 12, 24), date(2026, 12, 24)); print(c, "\n")
+        ok("mensagem com subiu, caiu e igual", "saca de 60 kg (hoje)" in c and "Conilon: *R$ 804,50* ⬇️ caiu R$ 1,50" in c and "Arábica: *R$ 1.605* ⬆️ subiu R$ 11" in c and "dura" not in c and "rio" not in c and "Cacau" not in c)
+        q("INSERT INTO cotacao_cafe VALUES ('2026-12-25',804.5,1605,1147) RETURNING 1"); ok("preco igual ao do dia anterior", A.texto_precos(con, date(2026, 12, 25), date(2026, 12, 25)).count("➡️ igual") == 2); q("DELETE FROM cotacao_cafe WHERE dia='2026-12-25' RETURNING 1")
+        ok("preco velho nao diz que e de hoje", "saca de 60 kg (24/12)" in A.texto_precos(con, date(2026, 12, 24), date(2026, 12, 25)))
     texto("Quanto tá o café hoje?"); ok("responde cafe sem gastar com a IA", "Conilon" in corpo(ultimas()[0]) and len(ctl()["pedidos"]) == n)
     ctl(ia=[dict(descricao="Frete", valor=33, data=hoje, categoria="Frete")]); texto("33 frete"); toca(ultimas()[0], 1)
     ctl(ia=[dict(descricao="Frete", valor=33, data=hoje, categoria="Frete", atividade="Café")]); texto("café"); e = ultimas()[0]; ok("no meio de uma correcao, cafe e a atividade", "Café" in corpo(e) and botao(e, 0)["title"] == "Confirmar"); toca(e, 2)
@@ -223,7 +223,7 @@ try:
     ana = q("SELECT * FROM pessoas WHERE nome='Ana'")[0]
     with A.banco.connection() as con:
         A.responder_cafe(con, ana, ANA, datetime(2026, 12, 26, 17, 31, tzinfo=A.FUSO)); e = ultimas()[0]
-        ok("pediu depois da hora do aviso: resposta com o botao", botao(e, 0)["title"] == "Quero amanhã" and "24/12" in corpo(e) and "parar café" in e["interactive"]["footer"]["text"])
+        ok("pediu depois da hora do aviso: resposta com o botao", botao(e, 0)["title"] == "Quero amanhã" and "24/12" in corpo(e) and "parar preços" in e["interactive"]["footer"]["text"])
         A.responder_cafe(con, ana, ANA, datetime(2026, 12, 26, 9, 0, tzinfo=A.FUSO)); e = ultimas()[0]
         ok("pediu antes: sem botao, avisa que manda hoje", "text" in e and "Hoje às 17h30 eu mando de novo" in corpo(e))
         A.responder_cafe(con, {**ana, "recebe_cafe": False}, ANA, datetime(2026, 12, 26, 9, 0, tzinfo=A.FUSO)); ok("quem pediu para parar nao ve essa promessa", "eu mando" not in corpo(ultimas()[0]))
@@ -243,12 +243,28 @@ try:
     site(d11=a); falou(ANA, quando(11, 8)); falou(JOAO, quando(11, 17, 5)); falou(MARIA, quando(10, 9))
     ok("antes da hora ninguem recebe", passa(quando(11, 17, 0)) == [] and passa(quando(11, 17, 29)) == [])
     ok("na hora, so quem falou em 24 horas", passa(quando(11, 17, 30)) == sorted([ANA, JOAO])); e = ultimas()[0]
-    ok("aviso com botao e como parar", botao(e, 0) == {"id": "cafe:1", "title": "Quero amanhã"} and "parar café" in e["interactive"]["footer"]["text"] and "11/01" in corpo(e))
+    ok("aviso com botao e como parar", botao(e, 0) == {"id": "cafe:1", "title": "Quero amanhã"} and "parar preços" in e["interactive"]["footer"]["text"] and "saca de 60 kg (hoje)" in corpo(e))
     falou(MARIA, quando(11, 17, 40)); ok("nao manda duas vezes, nem para quem chega depois", passa(quando(11, 17, 31)) == [] and passa(quando(11, 18, 0)) == [])
     # terca: Ana tocou 20 segundos depois de receber; o preco ja saiu
     falou(ANA, quando(11, 17, 30, 20)); site(d11=a, d12=b2)
     ok("quem tocou logo recebe antes de a janela fechar", passa(quando(12, 17, 28)) == [] and passa(quando(12, 17, 29, 30)) == [ANA] and passa(quando(12, 17, 29, 50)) == [])
-    ok("os outros recebem na hora certa, sem repetir", passa(quando(12, 17, 30)) == [MARIA] and "Preço do café hoje, 12/01" in corpo(ultimas()[0]))
+    ok("os outros recebem na hora certa, sem repetir", passa(quando(12, 17, 30)) == [MARIA] and "saca de 60 kg (hoje)" in corpo(ultimas()[0]))
+    # cacau e boi, cada um da sua pagina
+    LC, LB, d23 = A.ler_cacau, A.ler_boi, date(2026, 12, 23)
+    ok("le o cacau do ES, sem confundir com o certificado", LC(F.pagina_cacau({"23/12/2026": "1.201,00", "22/12/2026": "1.219,00"}), d23) == {("cacau", d23): 1201, ("cacau", date(2026, 12, 22)): 1219})
+    ok("le o boi pelo preco medio", LB(F.pagina_boi("23/12/2026"), d23) == {("boi_castrado", d23): A.Decimal("383.77"), ("boi_inteiro", d23): A.Decimal("379.53"), ("vaca", d23): A.Decimal("360.83")})
+    def recusa(f, *a):
+        try: f(*a); return False
+        except ValueError: return True
+    ok("pagina diferente vira erro, nao preco inventado", recusa(LC, "<html>manutenção</html>", d23) and recusa(LB, "<html>manutenção</html>", d23) and recusa(LC, F.pagina_cacau({"23/12/2027": "1.201,00"}), d23) and recusa(LB, F.pagina_boi("23/12/2026", "9,00", "8,00").replace("360,83", "1,00"), d23))
+    with A.banco.connection() as con:
+        ctl(cacau={"11/01/2027": "1.201,00", "08/01/2027": "1.219,00"}); [e.update(quando=0) for e in A.leituras.values()]; A.atualizar_outras(con, date(2027, 1, 12))
+        ok("boi fora do ar nao atrapalha o cacau", A.leituras["boi"]["erro"] == "o site respondeu 403" and A.leituras["cacau"]["erro"] is None and q("SELECT count(*) n FROM cotacao_outras")[0]["n"] == 2)
+        c = A.texto_precos(con, A.dia_do_preco(con), date(2027, 1, 12)); ok("sem boi, a mensagem sai com cafe e cacau", "Cacau" in c and "Boi" not in c and "Fontes: CCCV (café) e Mercado do Cacau" in c)
+        ctl(boi={"dia": "11/01/2027"}); A.leituras["boi"]["quando"] = 0; A.atualizar_outras(con, date(2027, 1, 12), 60); ctl(boi={"dia": "12/01/2027", "castrado": "385,00"}); A.leituras["boi"]["quando"] = 0; A.atualizar_outras(con, date(2027, 1, 12), 60)
+        c = A.texto_precos(con, A.dia_do_preco(con), date(2027, 1, 12)); print(c, "\n")
+        ok("cafe, cacau e boi numa mensagem so", all(x in c for x in ("Cacau*, saca de 60 kg (11/01)", "No ES: *R$ 1.201* ⬇️ caiu R$ 18", "R$ 20,02 o quilo", "arroba (hoje)", "Castrado: *R$ 385* ⬆️ subiu R$ 1,23", "Inteiro: *R$ 379,53* ➡️ igual", "Incaper (boi)")) and "Vaca" not in c)
+        ok("preco parado ha muito tempo some", "Cacau" not in A.texto_precos(con, A.dia_do_preco(con), date(2027, 1, 30)))
     # quarta: WhatsApp fora do ar; o preco novo sai antes de ele voltar
     for x in (ANA, JOAO, MARIA): falou(x, quando(13, 9))
     A.time.sleep = lambda s: None; ctl(graph=503); ok("WhatsApp fora do ar: ninguem recebe", passa(quando(13, 17, 30)) == [] and not q("SELECT 1 FROM cotacao_envios WHERE dia='2027-01-13'"))
@@ -257,14 +273,14 @@ try:
     # quinta, feriado: sem preco novo, repete o ultimo; site fora do ar tambem
     for x in (ANA, JOAO, MARIA): falou(x, quando(14, 9))
     ctl(cccv={"bruto": "fora do ar"}); A.ultima_leitura["quando"] = 0
-    ok("feriado: repete o ultimo preco, com a data", passa(quando(14, 17, 30)) == sorted([ANA, JOAO, MARIA]) and "Último preço do café, 13/01" in corpo(ultimas()[0]))
+    ok("feriado: repete o ultimo preco, com a data", passa(quando(14, 17, 30)) == sorted([ANA, JOAO, MARIA]) and "saca de 60 kg (13/01)" in corpo(ultimas()[0]))
     # sexta: Maria pediu para parar; Joao trocou de numero; Lia nunca escreveu
     texto("Parar o café", de=MARIA); ok("parar cafe", "não mando mais" in corpo(ultimas()[0]) and not q("SELECT recebe_cafe FROM pessoas WHERE nome='Maria'")[0]["recebe_cafe"])
     for x in (ANA, JOAO, MARIA): falou(x, quando(15, 9))
     q("UPDATE pessoas SET whatsapp='5527944445555' WHERE nome='João' RETURNING 1"); site(d13=c2, d15=b2)
     ok("sexta: nem quem parou, nem numero trocado", passa(quando(15, 17, 30)) == [ANA] and botao(ultimas()[0], 0)["title"] == "Quero amanhã")
     q("UPDATE pessoas SET whatsapp=%s WHERE nome='João' RETURNING 1", JOAO)
-    falou(ANA, quando(16, 9)); ok("sabado: repete o de sexta", passa(quando(16, 17, 30)) == [ANA] and "Último preço do café, 15/01" in corpo(ultimas()[0]))
+    falou(ANA, quando(16, 9)); ok("sabado: repete o de sexta", passa(quando(16, 17, 30)) == [ANA] and "saca de 60 kg (15/01)" in corpo(ultimas()[0]))
     falou(ANA, quando(17, 20)); ok("PC desligado na hora: mais de 4 horas depois, nao manda", passa(quando(17, 21, 31)) == [])
     texto("voltar café", de=MARIA); ok("voltar cafe", "todo dia, às 17h30" in corpo(ultimas()[0]) and q("SELECT recebe_cafe FROM pessoas WHERE nome='Maria'")[0]["recebe_cafe"])
     texto("/cafe 11:00"); c = corpo(ultimas()[0]); print(c, "\n"); ok("muda a hora", "todo dia às 11h" in c and q("SELECT 1 FROM bot_log WHERE acao='mudou a hora do café' AND detalhe='11:00'"))
@@ -277,7 +293,7 @@ try:
     for d in range(23, 32):  # sabado a domingo da outra semana, com feriado na quarta 27
         t = quando(d, 10, 25)
         while t < quando(d, 11, 10):
-            if passa(t) == [ANA]: foi.append((d, f"{t:%H:%M}", re.search(r", (\d\d/\d\d)", corpo(ultimas()[0]))[1])); falou(ANA, t + timedelta(seconds=15))
+            if passa(t) == [ANA]: foi.append((d, f"{t:%H:%M}", re.search(r"kg \((\d\d/\d\d)", corpo(ultimas()[0]))[1])); falou(ANA, t + timedelta(seconds=15))
             t += timedelta(seconds=20)
         if d in (25, 26, 28, 29): q("INSERT INTO cotacao_cafe (dia,conilon) VALUES (%s,%s) RETURNING 1", date(2027, 1, d), 800 + d)  # sai a tarde
     print(foi); ok("nove dias seguidos: um aviso por dia, sempre com o ultimo preco", [(d, p) for d, _, p in foi] == [(23, "22/01"), (24, "22/01"), (25, "22/01"), (26, "25/01"), (27, "26/01"), (28, "26/01"), (29, "28/01"), (30, "29/01"), (31, "29/01")] and all("10:45" <= h <= "11:00" for _, h, _ in foi), foi)
@@ -338,14 +354,64 @@ try:
        and P("mes_passado", D(2027, 3, 31)) == (D(2027, 2, 1), D(2027, 2, 28), "fevereiro") and P("semana_passada", D(2027, 1, 3))[:2] == (D(2026, 12, 21), D(2026, 12, 27))
        and P("esta_semana", D(2026, 12, 21))[:2] == (D(2026, 12, 21), D(2026, 12, 27)) and P("ano_passado", D(2026, 12, 26))[2] == "2025" and P("safra_atual", D(2026, 12, 26))[2] == "safra 2026/27"
        and P("datas", D(2026, 12, 26), de="2026-11-01", ate="2026-11-30")[2] == "novembro" and P("datas", D(2026, 12, 26), de="lixo")[2] == "desde o começo")
+    # compra parcelada
+    q("UPDATE bot_mensagens SET recebida_em = now() - interval '2 days' RETURNING 1")  # senao passa do limite de mensagens por dia
+    q("UPDATE bot_rascunhos SET atualizado_em = now() - interval '3 days' WHERE estado IN ('aguardando','corrigindo') RETURNING 1")
+    ctl(ia=[dict(descricao="Peça do trator", valor=1000, data=hoje, categoria="Manutenção de máquinas", forma_pagamento="cartao", parcelas=3)]); n = nl(); texto("comprei 1000 de peça em 3x no cartão"); e = ultimas()[0]; print(corpo(e), "\n")
+    H, MM = D.today(), A.mais_meses; ds = [MM(H, i) for i in (1, 2, 3)]
+    ok("resumo da compra parcelada", f"3x de *R$ 333,33* (a primeira, R$ 333,34): {ds[0]:%d/%m}, {ds[1]:%d/%m} e {ds[2]:%d/%m}" in corpo(e) and "*R$ 1.000,00*" in corpo(e))
+    toca(e, 0); l = q("SELECT * FROM lancamentos ORDER BY id DESC LIMIT 3")[::-1]
+    ok("uma linha por parcela, cada uma no seu mes", nl() == n + 3 and [(x["data"], str(x["valor"]), x["parcela"]) for x in l] == [(ds[0], "333.34", 1), (ds[1], "333.33", 2), (ds[2], "333.33", 3)] and [x["compra_id"] for x in l] == [None, l[0]["id"], l[0]["id"]] and all(x["safra_id"] and x["data_compra"] == H for x in l))
+    ok("parcela so entra nas contas no dia", not q("SELECT 1 FROM vw_lancamentos WHERE parcelas=3") and q("SELECT count(*) n, sum(valor) v FROM vw_a_vencer WHERE parcelas=3")[0] == {"n": 3, "v": 1000})
+    ctl(ia=[dict(descricao="Peça", valor=1000, data=hoje, categoria="Manutenção de máquinas", parcelas=3)]); texto("1000 de peça em 3x"); ok("parcelada repetida avisa", "Parece repetido" in corpo(ultimas()[0])); toca(ultimas()[0], 2)
+    r = pergunta(tipo="a_vencer", periodo="tudo", de="", ate=""); ok("pergunta: parcelas que faltam", "Peça do trator (1/3)" in r and "R$ 333,34" in r and "Total: R$ 1.010,00" in r and "daqui para a frente" in r.lower())
+    texto("apagar o último"); e = ultimas()[0]; print(corpo(e), "\n"); ok("apagar compra parcelada mostra o total", "R$ 1.000,00 em 3x" in corpo(e) and "Apaga as 3 parcelas" in corpo(e))
+    toca(e, 0); ok("apaga todas as parcelas", nl() == n and not q("SELECT 1 FROM vw_a_vencer WHERE parcelas=3") and corpo(ultimas()[0]) == "🗑️"); toca(e, 0); ok("apagar parcelada duas vezes", "já estava" in corpo(ultimas()[0]))
+    P2 = lambda **k: A.dividir_parcelas({"valor": "300", "data": "2027-01-31", "parcelas": 3, "primeira_parcela": None, **k})
+    ok("parcelas no fim do mes e com data dita", [d for d, _ in P2()] == [D(2027, 2, 28), D(2027, 3, 31), D(2027, 4, 30)] or [d for d, _ in P2()] == [D(2027, 2, 28), D(2027, 3, 28), D(2027, 4, 28)], P2())
+    ok("primeira parcela no dia que a pessoa disse", [d for d, _ in P2(primeira_parcela="2027-01-31")] == [D(2027, 1, 31), D(2027, 2, 28), D(2027, 3, 31)] and sum(v for _, v in P2(valor="100.00", parcelas=7)) == 100)
+    ctl(ia=[dict(descricao="Bezerros", valor=6000, data=hoje, categoria="Venda de gado", atividade="Gado", quantidade=4, unidade="cabeca", parcelas=2)]); texto("vendi 4 bezerros por 6000 em 2x"); toca(ultimas()[0], 0)
+    r = pergunta(tipo="vendas", atividade="Gado", periodo="hoje"); ok("venda parcelada conta as cabecas uma vez", "4 cabeças" in r and "R$ 1.500,00 por cabeça" in r and "R$ 6.000,00" in r)
+    # meeiro do cacau: o exemplo da familia (100 kg colhidos, ele vendeu 70)
+    texto("/meeiro"); ok("meeiro sem nada anotado", "Ainda não tem nada" in corpo(ultimas(2)[0]) and "escreva */meeiro*" in corpo(ultimas()[0]))
+    ctl(ia=[dict(descricao="Colheita", valor=0, data=hoje, categoria="Outros custos", quantidade=100, unidade="kg", meeiro_acao="colheu"), dict(descricao="Venda do meeiro", valor=1400, data=hoje, categoria="Venda de cacau", quantidade=70, unidade="kg", meeiro_acao="levou")])
+    n = nl(); texto("produziu 100 kg de cacau e o meeiro vendeu 70 por 1400"); a, b2 = ultimas(2); print(corpo(a), "\n\n", corpo(b2), "\n")
+    ok("resumo da colheita dividida", "50 kg dele e 50 kg da fazenda" in corpo(a) and "Ele ficou com *70 kg*" in corpo(b2) and "R$ 1.400,00" in corpo(b2))
+    toca(a, 0); ok("a conta depois da colheita", "A fazenda deve 50 kg para ele" in corpo(ultimas()[0])); toca(b2, 0); r = corpo(ultimas()[0]); print(r, "\n"); ok("o meeiro deve 20 kg", "Ele deve 20 kg para a fazenda" in r and "vale uns R$ 400, no preço de 11/01" in r)
+    ok("cacau do meeiro nao entra no dinheiro da fazenda", nl() == n and not q("SELECT 1 FROM vw_lancamentos WHERE valor=1400"))
+    toca(b2, 0); ok("tocar duas vezes nao repete o cacau", "resolvido" in corpo(ultimas()[0]) and q("SELECT count(*) n FROM meeiro_cacau")[0]["n"] == 2)
+    ctl(ia=[dict(descricao="Adubo do cacau", valor=1000, data=hoje, categoria="Adubo / fertilizante", atividade="Cacau", dividir_meeiro=True)]); texto("paguei 1000 de adubo do cacau"); e = ultimas()[0]; print(corpo(e), "\n")
+    ok("adubo dividido no resumo", "Dividido com o meeiro: R$ 500,00 é dele" in corpo(e)); toca(e, 0); l = q("SELECT * FROM lancamentos ORDER BY id DESC LIMIT 1")[0]; ok("o gasto entra inteiro, com a parte dele anotada", l["valor"] == 1000 and l["parte_meeiro"] == 500 and l["meeiro_id"])
+    ctl(ia=[dict(descricao="Pulverização com jatão", valor=300, data=hoje, categoria="Defensivos", atividade="Cacau", dividir_meeiro=True, parcelas=3, primeira_parcela=hoje)]); texto("300 de pulverização do cacau em 3x, a primeira hoje"); toca(ultimas()[0], 0)
+    ctl(ia=[dict(descricao="Parte do adubo", valor=200, data=hoje, categoria="Outros recebimentos", meeiro_acao="pagou", forma_pagamento="pix")]); texto("o meeiro pagou 200 da parte dele do adubo"); e = ultimas()[0]; ok("pagamento do meeiro", "Pagamento do meeiro" in corpo(e) and "Acerto do meeiro" in corpo(e)); toca(e, 0)
+    r = pergunta(tipo="meeiro"); ok("a conta completa do meeiro", all(x in r for x in ("Cacau colhido: 100 kg", "Parte dele: 50 kg", "Já ficou com: 70 kg", "Gastos divididos: R$ 1.100,00", "Parte dele: R$ 550,00", "Já pagou: R$ 200,00", "Ele deve R$ 350,00", "Ele deve 20 kg")), r)
+    ctl(ia=[dict(descricao="Acerto", valor=0, data=hoje, categoria="Outros custos", quantidade=2, unidade="arroba", meeiro_acao="devolveu")]); texto("o meeiro entregou 2 arrobas"); e = ultimas()[0]; ok("arroba vira quilo", "30 kg (2 arrobas)" in corpo(e)); toca(e, 0); ok("virou: a fazenda deve", "A fazenda deve 10 kg para ele" in corpo(ultimas()[0]))
+    texto("apagar"); rs = ultimas()[0]["interactive"]["action"]["sections"][0]["rows"]; x = next(r for r in rs if r["title"].startswith("🤝 30 kg")); manda(ANA, "interactive", {"type": "list_reply", "list_reply": x}); e = ultimas()[0]; ok("apagar cacau do meeiro", "*30 kg* · Cacau entregue" in corpo(e)); toca(e, 0); ok("apagou o cacau, nao outro com o mesmo numero", q("SELECT count(*) n FROM meeiro_cacau WHERE status='cancelado'")[0]["n"] == 1 and q("SELECT saldo_kg FROM vw_meeiro")[0]["saldo_kg"] == -20)
+    ctl(ia=[dict(descricao="Colheita", valor=0, data=hoje, categoria="Outros custos", meeiro_acao="colheu")]); texto("colhi cacau"); e = ultimas()[0]; ok("sem os quilos, pergunta", "quantos quilos" in corpo(e))
+    ctl(ia=[dict(descricao="Colheita", valor=0, data=hoje, categoria="Outros custos", quantidade=1, unidade="saca", meeiro_acao="colheu")]); texto("1 saca"); ok("completou com saca", "60 kg (1 saca)" in corpo(ultimas()[0]), corpo(ultimas()[0])); toca(ultimas()[0], 2)
+    texto("/meeiro José"); ok("dar o nome ao meeiro", q("SELECT nome FROM meeiros") == [{"nome": "José"}]); texto("/meeiro Antônio"); ok("segundo meeiro", len(q("SELECT 1 FROM meeiros")) == 2)
+    ctl(ia=[dict(descricao="Colheita", valor=0, data=hoje, categoria="Outros custos", quantidade=40, unidade="kg", meeiro_acao="colheu")]); texto("colhi 40 kg de cacau"); e = ultimas()[0]; rs = e["interactive"]["action"]["sections"][0]["rows"]; ok("com dois meeiros, pergunta qual", "qual meeiro" in corpo(e) and [r["title"] for r in rs] == ["👤 Antônio", "👤 José", "❌ Cancelar"])
+    manda(ANA, "interactive", {"type": "list_reply", "list_reply": rs[0]}); e = ultimas()[0]; ok("escolheu o meeiro", "de Antônio" in corpo(e)); toca(e, 0); ok("cada um com a sua conta", [(r["nome"], r["saldo_kg"]) for r in q("SELECT * FROM vw_meeiro ORDER BY nome")] == [("Antônio", 20), ("José", -20)])
+    texto("/meeiro tirar antônio"); texto("/meeiro tirar José"); ok("nao fica sem meeiro", "único" in corpo(ultimas()[0]) and [r["nome"] for r in q("SELECT nome FROM vw_meeiro")] == ["José"])
+    ctl(ia=[dict(descricao="Venda do meeiro", valor=0, data=hoje, categoria="Outros custos", quantidade=5, unidade="kg", meeiro_acao="levou")]); texto("o meeiro pegou 5 kg", de=JOAO); toca(ultimas()[0], 0, de=JOAO); ok("quem nao pode ver as contas anota, mas nao ve o saldo", corpo(ultimas()[0]) == "✅")
+    ctl(ia=[], intencao="conversa"); texto("/meeiro Zé", de=JOAO); ok("so quem administra mexe nos meeiros", not q("SELECT 1 FROM meeiros WHERE nome='Zé'"))
+    q("INSERT INTO bot_rascunhos (pessoa_id, wamid_origem, dados, estado) SELECT id, 'velho', '{\"descricao\":\"Antigo\",\"valor\":\"12.00\",\"data\":\"2026-12-20\",\"categoria\":\"Frete\",\"categoria_nova\":false,\"grupo\":\"custeio\",\"atividade\":\"Geral\",\"contraparte\":null,\"forma_pagamento\":null,\"beneficiario\":null,\"quantidade\":null,\"unidade\":null,\"preco_unitario\":null,\"tipo_cafe\":null,\"duvida\":null}', 'aguardando' FROM pessoas WHERE nome='Ana' RETURNING 1")
+    i = q("SELECT id FROM bot_rascunhos WHERE wamid_origem='velho'")[0]["id"]; n = nl(); manda(ANA, "interactive", {"type": "button_reply", "button_reply": {"id": f"ok:{i}", "title": "x"}}); ok("rascunho da versao antiga ainda salva", nl() == n + 1)
     # permissoes
     bot = psycopg.connect("host=127.0.0.1 port=5544 dbname=fazenda user=bot", autocommit=True)
-    for s in ("DELETE FROM lancamentos", "UPDATE lancamentos SET valor=1", "UPDATE pessoas SET admin=true", "DELETE FROM bot_log", "DELETE FROM cotacao_cafe", "UPDATE bot_log SET nome='x'", "DROP TABLE lancamentos"):
+    for s in ("DELETE FROM lancamentos", "UPDATE lancamentos SET valor=1", "UPDATE pessoas SET admin=true", "DELETE FROM bot_log", "DELETE FROM cotacao_cafe", "UPDATE bot_log SET nome='x'", "DROP TABLE lancamentos", "DELETE FROM meeiro_cacau", "UPDATE meeiro_cacau SET kg=1", "UPDATE meeiros SET parte=0.1"):
         try: bot.execute(s); ok("bot nao pode: " + s, False)
         except psycopg.errors.InsufficientPrivilege: ok("bot nao pode: " + s, True)
     try: psycopg.connect("host=127.0.0.1 port=5544 dbname=fazenda user=leitura").execute("SELECT * FROM bot_log"); ok("painel nao ve o registro", False)
     except psycopg.errors.InsufficientPrivilege: ok("painel nao ve o registro", True)
-    lt = psycopg.connect("host=127.0.0.1 port=5544 dbname=fazenda user=leitura", autocommit=True); ok("painel ve o preco do cafe", lt.execute("SELECT count(*) FROM vw_cotacao_cafe").fetchone()[0] > 5); ok("painel ve o que falta confirmar", lt.execute("SELECT count(*) FROM vw_aguardando_confirmacao").fetchone()[0] >= 2)
+    lt = psycopg.connect("host=127.0.0.1 port=5544 dbname=fazenda user=leitura", autocommit=True)
+    sys.path.insert(0, os.path.join(AQUI, "..", "painel")); import montar_painel as MP
+    for _, c in MP.CARTOES:
+        try: r = lt.execute(c["sql"].replace("{{periodo}}", "true")); ls = r.fetchall(); ok("painel: " + c["nome"], ls and [d.name for d in r.description], ls)
+        except psycopg.Error as e: ok("painel: " + c["nome"], False, e)
+        if c["nome"] in ("Preços", "Conta do meeiro", "Parcelas a vencer"): print("\n".join(str(x) for x in ls[:9]))
+    ok("painel sem quadros um por cima do outro", not any(a is not b and a[0] < b[0] + b[3] and b[0] < a[0] + a[3] and a[1] < b[1] + b[2] and b[1] < a[1] + a[2] for a, _ in MP.CARTOES for b, _ in MP.CARTOES))
+    ok("painel ve o preco do cafe", lt.execute("SELECT count(*) FROM vw_cotacao_cafe").fetchone()[0] > 5); ok("painel ve o que falta confirmar", lt.execute("SELECT count(*) FROM vw_aguardando_confirmacao").fetchone()[0] >= 2)
 finally:
     b.kill(); f.kill()
 print(f"\n{len(erros)} falhas", erros); print(open("/tmp/bot.log").read()[-1800:])

@@ -3,15 +3,16 @@ import io, json
 from fastapi import FastAPI, Request, Response
 from PIL import Image
 app = FastAPI()
-E = {"ia": [], "pedidos": [], "enviadas": [], "falhas_ia": 0, "cor": 0, "cccv": None, "graph": 0, "lidas": 0, "audio": {}}
+E = {"ia": [], "pedidos": [], "enviadas": [], "falhas_ia": 0, "cor": 0, "cccv": None, "graph": 0, "lidas": 0, "audio": {}, "cacau": None, "boi": None}
 def item(**k):
     b = dict(descricao="", valor=0, data="", categoria="Outros custos", categoria_sugerida="", grupo_sugerido="nenhum",
              atividade="Geral", contraparte="", forma_pagamento="nao_informado", beneficiario="nenhum", quantidade=0,
-             unidade="nenhuma", preco_unitario=0, tipo_cafe="", duvida="")
+             unidade="nenhuma", preco_unitario=0, tipo_cafe="", duvida="",
+             parcelas=1, primeira_parcela="", meeiro_acao="nenhuma", meeiro="nao_informado", dividir_meeiro=False)
     b.update(k); return b
 def filtros(**k):
     return {**dict(tipo="total", grupos=[], categorias=[], atividade="todas", beneficiario="todos", lancado_por="todos", forma_pagamento="todas",
-                   palavra="", periodo="datas", de="2025-01-01", ate="2025-12-31", dividir_por="nada", ordem="recentes"), **k}
+                   palavra="", periodo="datas", de="2025-01-01", ate="2025-12-31", dividir_por="nada", ordem="recentes", meeiro="todos"), **k}
 @app.post("/controle")
 async def controle(r: Request):
     c = await r.json()
@@ -20,7 +21,8 @@ async def controle(r: Request):
     if "consulta" in c: E["ia"] += [{"intencao": c.get("intencao", "pergunta"), "lancamentos": []}, filtros(**c["consulta"])]
     if "falhas" in c: E["falhas_ia"] = c["falhas"]
     if "cor" in c: E["cor"] = c["cor"]
-    if "cccv" in c: E["cccv"] = c["cccv"]
+    for k in ("cccv", "cacau", "boi"):
+        if k in c: E[k] = c[k]
     if "audio" in c: E["audio"] = c["audio"]  # o que o proximo audio "diz"
     if "graph" in c: E["graph"] = c["graph"]  # codigo de erro que o WhatsApp vai devolver
     return {"enviadas": E["enviadas"], "pedidos": E["pedidos"], "restam": len(E["ia"]), "lidas": E["lidas"]}
@@ -83,3 +85,23 @@ def cccv():
     if E["cccv"] is None: return Response(status_code=503)
     if "bruto" in E["cccv"]: return Response(E["cccv"]["bruto"], media_type="text/html")
     return Response(pagina_cccv(**E["cccv"]), media_type="text/html; charset=UTF-8")
+
+def pagina_cacau(dias):
+    """Como a do Noticias Agricolas: um bloco por dia, com o convencional e depois o certificado. dias = {"23/12/2026": "1.201,00"}"""
+    return "<html><body><script>var x = 'Fechamento: 01/01/2020 ES 9,99';</script><h1>Cotação Cacau BR</h1>" + "".join(f"""
+    <div class="cotacao"><div class="info"><div class="fechamento">Fechamento: {d}</div><div class="fonte">Fonte: <a href="#">Mercado do Cacau</a></div></div>
+    <table class="cot-fisicas"><thead><tr><th>UF</th><th>Preço (R$)</th><th>Variação (%)</th><th>Unidade</th></tr></thead><tbody>
+    <tr><td colspan="4"><strong>Convencional</strong></td></tr><tr><td>BA</td><td>265,00</td><td>-1,85</td><td>Arroba</td></tr>
+    <tr><td>ES</td><td>{v}</td><td class="down">-1,48</td><td>Sc</td></tr><tr><td>PA</td><td>18,00</td><td>0,00</td><td>Kg</td></tr>
+    <tr><td colspan="4">Certificado (Base Indústrias)</td></tr><tr><td>ES</td><td>1.472,00</td><td>-1,74</td><td>Sc</td></tr></tbody></table></div>""" for d, v in dias.items()) + "</body></html>"
+def pagina_boi(dia, castrado="383,77", inteiro="379,53"):
+    return f"""<html><body><p>Consulte a cotação diária abaixo:</p><table><tbody>
+    <tr><td><strong>Preço recebido pelo produtor</strong></td><td colspan="3">{dia}</td></tr>
+    <tr><td>Preço da Arroba</td><td>Mínimo</td><td>Médio</td><td>Máximo</td></tr>
+    <tr><td>Boi Gordo Castrado</td><td>R$ 380,00</td><td>R$&nbsp;{castrado}</td><td>R$ 395,00</td></tr>
+    <tr><td>Boi Gordo Inteiro</td><td>R$ 360,00</td><td>R$ {inteiro}</td><td>R$ 385,00</td></tr>
+    <tr><td>Vaca Gorda</td><td>R$ 355,00</td><td>R$ 360,83</td><td>R$ 370,00</td></tr></tbody></table><p>Fonte: Mercado Agrícola/Incaper</p></body></html>"""
+@app.get("/cacau")
+def cacau(): return Response(status_code=503) if E["cacau"] is None else Response(pagina_cacau(E["cacau"]), media_type="text/html; charset=UTF-8")
+@app.get("/boi")
+def boi(): return Response(status_code=403) if E["boi"] is None else Response(pagina_boi(**E["boi"]), media_type="text/html; charset=UTF-8")

@@ -39,6 +39,8 @@ def barras(dimensao, series, **extra):
             "graph.y_axis.labels_enabled": False, **colunas(**{n.replace(" ", "_"): SEM_CENTAVO for n in series}), **extra}
 
 
+QUILO = "translate(to_char({}, 'FM999,999,990.##'), ',.', '.,') || ' kg'"  # 1.234,5 kg
+DINHEIRO = "'R$ ' || translate(to_char({}, 'FM999,999,990.00'), ',.', '.,')"
 MES = "(ARRAY['jan','fev','mar','abr','mai','jun','jul','ago','set','out','nov','dez'])[extract(month FROM m)::int] || '/' || to_char(m, 'YY')"
 # (largura da tela = 24; linha, coluna, largura, altura)
 CARTOES = [
@@ -68,9 +70,13 @@ SELECT nome AS "Resumo", total AS "Total" FROM (
         "ver": barras("Mês", {"Entrou": ENTROU, "Gastos": GASTOS, "Retiradas": RETIRADAS},
                       **{"graph.x_axis.scale": "ordinal", "graph.show_values": False})}),
     ((6, 0, 8, 6), {
-        "nome": "Preço do café", "sobre": "Saca de 60 kg. Fonte: CCCV, de Vitória. Não muda com o filtro de período.", "tipo": "table", "filtro": False,
-        "sql": """SELECT tipo AS "Café", preco AS "Preço", preco - preco_anterior AS "Mudou", dia AS "Dia"
-  FROM vw_cotacao_cafe v WHERE dia = (SELECT max(dia) FROM vw_cotacao_cafe WHERE tipo = v.tipo) ORDER BY ordem""",
+        "nome": "Preços", "sobre": "Café e cacau: saca de 60 kg. Boi: arroba. Fontes: CCCV, Mercado do Cacau e Incaper. Não muda com o filtro de período.",
+        "tipo": "table", "filtro": False,
+        "sql": """SELECT tipo AS "Produto", preco AS "Preço", preco - preco_anterior AS "Mudou", dia AS "Dia" FROM (
+  SELECT ordem, tipo, preco, preco_anterior, dia, row_number() OVER (PARTITION BY tipo ORDER BY dia DESC) AS n FROM vw_cotacao_cafe
+  UNION ALL
+  SELECT ordem, nome, preco, preco_anterior, dia, row_number() OVER (PARTITION BY produto ORDER BY dia DESC) FROM vw_cotacao_outras WHERE produto <> 'vaca'
+) p WHERE n = 1 ORDER BY ordem""",
         "ver": colunas(Preço=REAL, Mudou=REAL, Dia={"date_style": "D/M/YYYY"})}),
     ((6, 8, 16, 6), {
         "nome": "Café nos últimos 90 dias", "sobre": "Preço da saca de 60 kg em cada dia. Não muda com o filtro de período.", "tipo": "line", "filtro": False,
@@ -107,9 +113,29 @@ SELECT nome AS "Resumo", total AS "Total" FROM (
         "sql": """SELECT criado_em::date AS "Data", pessoa AS "Quem mandou", valor AS "Valor", descricao AS "O que foi"
   FROM vw_aguardando_confirmacao ORDER BY criado_em DESC LIMIT 100""",
         "ver": colunas(Valor=REAL, Data={"date_style": "D/M/YYYY"})}),
-    ((26, 0, 24, 10), {
+    ((26, 0, 12, 7), {
+        "nome": "Conta do meeiro", "sobre": "Cacau dividido e gastos divididos com o meeiro. Não muda com o filtro de período.", "tipo": "table", "filtro": False,
+        "sql": f"""SELECT m.nome AS "Meeiro", i.item AS "Conta", i.quanto AS "Quanto"
+  FROM vw_meeiro m CROSS JOIN LATERAL (VALUES
+    (1, 'Cacau colhido', {QUILO.format('colheu')}), (2, 'Parte dele', {QUILO.format('parte_kg')}),
+    (3, 'Já ficou com', {QUILO.format('levou')}), (4, 'Entregou', {QUILO.format('devolveu')}),
+    (5, 'Acerto em cacau', CASE WHEN saldo_kg < 0 THEN 'Ele deve ' || {QUILO.format('-saldo_kg')}
+                                WHEN saldo_kg > 0 THEN 'A fazenda deve ' || {QUILO.format('saldo_kg')} ELSE 'Acertado' END),
+    (6, 'Parte dele nos gastos', {DINHEIRO.format('parte_rs')}), (7, 'Já pagou', {DINHEIRO.format('pagou')}),
+    (8, 'Acerto em dinheiro', CASE WHEN saldo_rs < 0 THEN 'Ele deve ' || {DINHEIRO.format('-saldo_rs')}
+                                   WHEN saldo_rs > 0 THEN 'Pagou a mais ' || {DINHEIRO.format('saldo_rs')} ELSE 'Acertado' END)
+  ) AS i (n, item, quanto) ORDER BY m.nome, i.n""",
+        "ver": {}}),
+    ((26, 12, 12, 7), {
+        "nome": "Parcelas a vencer", "sobre": "Cada uma entra nas contas no dia dela. Não muda com o filtro de período.", "tipo": "table", "filtro": False,
+        "sql": """SELECT data AS "Data", valor AS "Valor",
+       COALESCE(descricao, categoria) || COALESCE(' (' || parcela || '/' || parcelas || ')', '') AS "O que foi", contraparte AS "Loja ou comprador"
+  FROM vw_a_vencer ORDER BY data, id LIMIT 100""",
+        "ver": colunas(Valor=REAL, Data={"date_style": "D/M/YYYY"})}),
+    ((33, 0, 24, 10), {
         "nome": "Últimos lançamentos", "tipo": "table", "filtro": True,
-        "sql": """SELECT data AS "Data", valor_com_sinal AS "Valor", categoria AS "Categoria", descricao AS "O que foi",
+        "sql": """SELECT data AS "Data", valor_com_sinal AS "Valor", categoria AS "Categoria",
+       descricao || COALESCE(' (' || parcela || '/' || parcelas || ')', '') AS "O que foi",
        lancado_por AS "Quem mandou", beneficiario AS "Retirada de", contraparte AS "Loja ou comprador",
        atividade AS "Atividade", forma_pagamento AS "Pagamento"
   FROM vw_lancamentos WHERE {{periodo}} ORDER BY data DESC, id DESC LIMIT 500""",
@@ -240,7 +266,7 @@ def main():
     print(f"OK: painel com {len(CARTOES)} partes e filtro de periodo")
 
     # graficos de versoes antigas do painel, que nao sao mais usados
-    for nome in ("Entrou", "Gastos da fazenda", "Retiradas", "Saldo"):
+    for nome in ("Entrou", "Gastos da fazenda", "Retiradas", "Saldo", "Preço do café"):
         if ("card", nome) in ja:
             api("PUT", f"/card/{ja['card', nome]}", {"archived": True})
 
