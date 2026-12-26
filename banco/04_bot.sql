@@ -103,6 +103,8 @@ CREATE TABLE IF NOT EXISTS cotacao_rodadas (
     preco_de   date NOT NULL
 );
 ALTER TABLE pessoas ADD COLUMN IF NOT EXISTS recebe_cafe boolean NOT NULL DEFAULT true;
+-- Quem pode perguntar as contas pelo WhatsApp. Quem administra sempre pode, e libera os outros com /consulta
+ALTER TABLE pessoas ADD COLUMN IF NOT EXISTS pode_consultar boolean NOT NULL DEFAULT false;
 
 -- Ajustes que quem administra muda pelo WhatsApp (hoje, so a hora do aviso do cafe)
 CREATE TABLE IF NOT EXISTS bot_config (
@@ -117,10 +119,10 @@ GRANT SELECT ON pessoas, categorias, safras, atividades, contas, lancamentos, ve
 GRANT INSERT ON pessoas, categorias, safras, lancamentos, vendas_cafe, vendas_outras TO bot;
 GRANT UPDATE (status) ON lancamentos TO bot;
 GRANT UPDATE (ativo) ON categorias TO bot;
-GRANT UPDATE (whatsapp, ativo, recebe_cafe) ON pessoas TO bot;
+GRANT UPDATE (whatsapp, ativo, recebe_cafe, pode_consultar) ON pessoas TO bot;
 GRANT SELECT, INSERT, UPDATE ON bot_mensagens, bot_rascunhos TO bot;
 GRANT SELECT, INSERT ON bot_log TO bot;
-GRANT SELECT ON sistema_estado, vw_cotacao_cafe TO bot;
+GRANT SELECT ON sistema_estado, vw_cotacao_cafe, vw_lancamentos TO bot;
 GRANT SELECT, INSERT, UPDATE ON cotacao_cafe, bot_config TO bot;
 GRANT SELECT, INSERT ON cotacao_envios, cotacao_rodadas TO bot;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO bot;

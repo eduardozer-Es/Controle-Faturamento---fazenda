@@ -9,11 +9,15 @@ def item(**k):
              atividade="Geral", contraparte="", forma_pagamento="nao_informado", beneficiario="nenhum", quantidade=0,
              unidade="nenhuma", preco_unitario=0, tipo_cafe="", duvida="")
     b.update(k); return b
+def filtros(**k):
+    return {**dict(tipo="total", grupos=[], categorias=[], atividade="todas", beneficiario="todos", lancado_por="todos", forma_pagamento="todas",
+                   palavra="", periodo="datas", de="2025-01-01", ate="2025-12-31", dividir_por="nada", ordem="recentes"), **k}
 @app.post("/controle")
 async def controle(r: Request):
     c = await r.json()
     if c.get("limpar"): E["enviadas"].clear(); E["pedidos"].clear()
     if "ia" in c: E["ia"].append({"intencao": c.get("intencao", "lancamento"), "lancamentos": [item(**i) for i in c["ia"]]})
+    if "consulta" in c: E["ia"] += [{"intencao": c.get("intencao", "pergunta"), "lancamentos": []}, filtros(**c["consulta"])]
     if "falhas" in c: E["falhas_ia"] = c["falhas"]
     if "cor" in c: E["cor"] = c["cor"]
     if "cccv" in c: E["cccv"] = c["cccv"]

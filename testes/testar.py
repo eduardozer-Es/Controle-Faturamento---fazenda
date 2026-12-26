@@ -140,7 +140,7 @@ try:
     texto("apagar"); e = ultimas()[0]; ok("administrador ve os de todos, com o nome", titulos(e)[0] == "R$ 74,00" and "Tio" in descr(e)[0] and len(titulos(e)) <= 10, [titulos(e), descr(e)])
     toca(e, 0); e = ultimas()[0]; ok("mostra de quem e", "Lançado por Tio" in corpo(e)); toca(e, 0); ok("administrador apaga o do tio, e fica no registro", nl() == n - 1 and q("SELECT nome, detalhe FROM bot_log WHERE acao='apagou' ORDER BY id DESC LIMIT 1") == [{"nome": "Ana", "detalhe": "lançado por Tio"}])
     q("UPDATE pessoas SET ativo=false WHERE nome='Tio' RETURNING 1")
-    ctl(ia=[], intencao="pergunta"); texto("quanto gastei esse mes?"); ok("pergunta", "painel" in corpo(ultimas()[0]))
+    ctl(consulta=dict(tipo="resumo", periodo="este_mes")); texto("quanto gastei esse mes?"); ok("pergunta", "Resumo da fazenda" in corpo(ultimas()[0]) and "Gastos: R$" in corpo(ultimas()[0]))
     # audio
     fala = lambda de=ANA, **a: (ctl(audio=a), manda(de, "audio", {"id": "voz1", "mime_type": "audio/ogg; codecs=opus", "voice": True}))
     ctl(ia=[dict(descricao="Roçada", valor=450, data=hoje, categoria="Mão de obra - diárias", forma_pagamento="dinheiro")]); fala(texto="Paguei quatrocentos e cinquenta de roçada, em dinheiro.")
@@ -289,6 +289,55 @@ try:
     texto("/cafe"); ok("mostra a hora em que o preco apareceu", "01/02, apareceu às 16:41" in corpo(ultimas()[0])); print(corpo(ultimas()[0]), "\n"); manda(ANA, "interactive", {"type": "button_reply", "button_reply": {"id": "cafe:1", "title": "Quero amanhã"}}); ok("tocar em Quero amanha", corpo(ultimas()[0]) == "👍")
     texto("parar café"); manda(ANA, "interactive", {"type": "button_reply", "button_reply": {"id": "cafe:1", "title": "Quero amanhã"}}); ok("parou e tocou no botao: volta a receber", q("SELECT recebe_cafe FROM pessoas WHERE nome='Ana'")[0]["recebe_cafe"])
     A.banco.close()
+    from datetime import date as D
+    # perguntas sobre as contas, com lancamentos de 2025 que so existem aqui
+    def lanca(dia, valor, cat, ativ="Geral", quem="Ana", ben=None, **k):
+        i = q("""INSERT INTO lancamentos (data, valor, categoria_id, atividade_id, lancado_por_id, beneficiario_id, descricao, contraparte, forma_pagamento, status)
+                 VALUES (%s,%s,(SELECT id FROM categorias WHERE nome=%s),(SELECT id FROM atividades WHERE nome=%s),(SELECT id FROM pessoas WHERE nome=%s ORDER BY id LIMIT 1),
+                         (SELECT id FROM pessoas WHERE nome=%s ORDER BY id LIMIT 1),%s,%s,%s,%s) RETURNING id""", dia, valor, cat, ativ, quem, ben, k.get("d"), k.get("loja"), k.get("f"), k.get("s", "confirmado"))[0]["id"]
+        return i
+    lanca("2025-03-10", 300, "Combustível", d="Diesel do trator", loja="Posto", f="pix"); lanca("2025-03-20", 100.5, "Combustível", d="Gasolina da moto", quem="João")
+    lanca("2025-04-02", 1000, "Adubo / fertilizante", "Café", d="Adubo", loja="Cooperativa Agrícola"); lanca("2025-04-05", 5000, "Máquinas e equipamentos", d="Roçadeira")
+    lanca("2025-04-06", 700, "Retirada", ben="Ana"); lanca("2025-04-07", 250, "Retirada", ben="Casa", d="Mercado"); lanca("2025-04-08", 99999, "Combustível", s="cancelado")
+    v1 = lanca("2025-05-01", 8000, "Venda de café", "Café"); v2 = lanca("2025-05-02", 9000, "Venda de café", "Café"); v3 = lanca("2025-05-03", 4000, "Venda de cacau", "Cacau")
+    q("INSERT INTO vendas_cafe (lancamento_id, sacas, preco_saca, tipo_cafe) VALUES (%s,10,800,'conilon'),(%s,10,900,'Conilon') RETURNING 1", v1, v2)
+    q("INSERT INTO vendas_outras (lancamento_id, quantidade, unidade, preco_unitario) VALUES (%s,100,'kg',40) RETURNING 1", v3)
+    q("UPDATE bot_rascunhos SET criado_em = now() - interval '30 days' RETURNING 1")
+    G = ["custeio", "investimento"]
+    def pergunta(t="quanto?", fone=ANA, **k): ctl(consulta=k); texto(t, de=fone); r = corpo(ultimas()[0]); print(r, "\n"); return r
+    r = pergunta(tipo="total", categorias=["Combustível"]); ok("pergunta: total de uma categoria, sem o cancelado", "⛽ *Combustível*" in r and "📅 2025" in r and "*R$ 400,50* em 2 lançamentos" in r)
+    r = pergunta(tipo="resumo"); ok("pergunta: resumo", all(x in r for x in ("Entrou: R$ 21.000,00", "Gastos: R$ 6.400,50", "Retiradas: R$ 950,00", "Sobrou R$ 13.649,50")))
+    r = pergunta(tipo="resumo", periodo="datas", de="2025-04-01", ate="2025-04-30"); ok("pergunta: mes no vermelho", "Abril de 2025" in r and "Saiu R$ 6.950,00 a mais" in r)
+    r = pergunta(tipo="dividir", grupos=G, dividir_por="categoria"); ok("pergunta: por categoria, maior primeiro", r.index("Máquinas e equipamentos: *R$ 5.000,00* (78%)") < r.index("🌱 Adubo") < r.index("⛽ Combustível: *R$ 400,50* (6%)") and "Total: R$ 6.400,50" in r)
+    r = pergunta(tipo="dividir", dividir_por="pessoa"); ok("pergunta: retiradas por pessoa", "👤 Ana: *R$ 700,00* (74%)" in r and "🏠 Casa: *R$ 250,00* (26%)" in r)
+    r = pergunta(tipo="dividir", dividir_por="mes"); ok("pergunta: mes a mes", "*Maio/25*" in r and "*Março/25*" in r and "entrou R$ 21.000,00 · saiu R$ 0,00" in r and "entrou R$ 0,00 · saiu R$ 6.950,00" in r)
+    r = pergunta(tipo="lista", grupos=G, ordem="maiores"); ok("pergunta: maiores gastos", r.index("5.000,00") < r.index("1.000,00") < r.index("300,00") and "Adubo · Cooperativa Agrícola" in r)
+    r = pergunta(tipo="total", grupos=G, palavra="agricola"); ok("pergunta: acha a loja sem ligar para acento", "*R$ 1.000,00* em 1 lançamento" in r and "“agricola”" in r)
+    r = pergunta(tipo="total", grupos=G, palavra="100%_'; DROP TABLE x"); ok("pergunta: texto estranho nao quebra", "Não achei" in r)
+    r = pergunta(tipo="total", beneficiario="Ana"); ok("pergunta: quanto eu tirei", "Retiradas* · Ana" in r and "R$ 700,00" in r)
+    r = pergunta(tipo="total", lancado_por="João", grupos=G); ok("pergunta: o que alguem lancou", "lançado por João" in r and "R$ 100,50" in r)
+    r = pergunta(tipo="total"); ok("pergunta: total sem dizer do que vira resumo", "Sobrou" in r)
+    r = pergunta(tipo="vendas"); ok("pergunta: sacas e preco medio", "*Conilon:* 20 sacas" in r and "média de R$ 850,00 por saca" in r and "*Cacau:* 100 kg" in r and "R$ 40,00 por kg" in r)
+    r = pergunta(tipo="vendas", atividade="Cacau"); ok("pergunta: so o cacau", "Conilon" not in r and "Cacau:" in r)
+    r = pergunta(tipo="total", categorias=["Vacina / veterinário"]); ok("pergunta: nada encontrado", "Não achei" in r)
+    fim = D.today().replace(day=1) - timedelta(days=1); lanca(fim, 77, "Benfeitorias"); lanca(D.today(), 33, "Benfeitorias")
+    r = pergunta(tipo="total", categorias=["Benfeitorias"], periodo="este_mes"); ok("pergunta: compara com o mes anterior inteiro", "*R$ 33,00* em 1" in r and f"↩️ Em {A.NOMES_MES[fim.month - 1]} inteiro foi R$ 77,00" in r)
+    r = pergunta(tipo="total", categorias=["Benfeitorias"], periodo="mes_passado"); ok("pergunta: mes passado", "*R$ 77,00* em 1" in r and "foi R$ 0,00" in r)
+    r = pergunta(tipo="fora"); ok("pergunta: o que nao da para responder", "não consigo" in r and "quanto gastei" in r)
+    ctl(consulta=dict(tipo="total", categorias=["Combustível"], de="2025-04-01", ate="2025-03-01"), intencao="conversa"); texto("e em março?"); p = ctl()["pedidos"][-1]["messages"][0]["content"]
+    ok("pergunta que continua a anterior", "<anterior>quanto?</anterior>" in p[0]["text"] and "e em março?" in p[1]["text"] and "01/03/2025 a 01/04/2025" in corpo(ultimas()[0]), corpo(ultimas()[0]))
+    n = q("SELECT count(*) n FROM bot_log WHERE acao='perguntou'")[0]["n"]; m0 = len(ctl()["pedidos"])
+    ctl(ia=[], intencao="pergunta"); texto("quanto o Ana tirou?", de=JOAO); ok("quem nao foi liberado nao ve valores", "🔒" in corpo(ultimas()[0]) and "R$" not in corpo(ultimas()[0]) and len(ctl()["pedidos"]) == m0 + 1 and q("SELECT count(*) n FROM bot_log WHERE acao='perguntou'")[0]["n"] == n)
+    ctl(ia=[], intencao="conversa"); texto("/consulta João", de=JOAO); ok("so quem administra libera", not q("SELECT pode_consultar FROM pessoas WHERE nome='João' AND whatsapp IS NOT NULL")[0]["pode_consultar"])
+    texto("/consulta joão"); print(corpo(ultimas()[0]), "\n"); ok("liberar alguem", "✅ João" in corpo(ultimas()[0]) and "✅ Ana" in corpo(ultimas()[0]))
+    r = pergunta(fone=JOAO, tipo="total", categorias=["Combustível"]); ok("liberado ve", "R$ 400,50" in r); texto("oi", de=JOAO); ok("a ajuda conta das perguntas para quem pode", "é só perguntar" in corpo(ultimas()[0]))
+    texto("/consulta João"); ok("tirar de novo", "⚪ João" in corpo(ultimas()[0])); texto("/log 40"); ok("perguntas ficam no registro", "❓" in corpo(ultimas()[0]) and "liberou as consultas para" in corpo(ultimas()[0]))
+    # os periodos, em datas dificeis
+    P = lambda p, h, **k: A.periodo(db, {"periodo": p, "de": "", "ate": "", **k}, h)
+    ok("periodos", P("mes_passado", D(2027, 1, 15)) == (D(2026, 12, 1), D(2026, 12, 31), "dezembro de 2026") and P("este_mes", D(2028, 2, 29))[:2] == (D(2028, 2, 1), D(2028, 2, 29))
+       and P("mes_passado", D(2027, 3, 31)) == (D(2027, 2, 1), D(2027, 2, 28), "fevereiro") and P("semana_passada", D(2027, 1, 3))[:2] == (D(2026, 12, 21), D(2026, 12, 27))
+       and P("esta_semana", D(2026, 12, 21))[:2] == (D(2026, 12, 21), D(2026, 12, 27)) and P("ano_passado", D(2026, 12, 26))[2] == "2025" and P("safra_atual", D(2026, 12, 26))[2] == "safra 2026/27"
+       and P("datas", D(2026, 12, 26), de="2026-11-01", ate="2026-11-30")[2] == "novembro" and P("datas", D(2026, 12, 26), de="lixo")[2] == "desde o começo")
     # permissoes
     bot = psycopg.connect("host=127.0.0.1 port=5544 dbname=fazenda user=bot", autocommit=True)
     for s in ("DELETE FROM lancamentos", "UPDATE lancamentos SET valor=1", "UPDATE pessoas SET admin=true", "DELETE FROM bot_log", "DELETE FROM cotacao_cafe", "UPDATE bot_log SET nome='x'", "DROP TABLE lancamentos"):
