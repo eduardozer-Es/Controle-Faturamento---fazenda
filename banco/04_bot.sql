@@ -152,17 +152,25 @@ CREATE TABLE IF NOT EXISTS meeiro_cacau (
     criado_em       timestamptz NOT NULL DEFAULT now()
 );
 
+-- trabalhou = mao de obra dele, que a fazenda deve (so valor); acertou = divida em dinheiro que virou cacau (valor e quilos)
+ALTER TABLE meeiro_cacau ALTER COLUMN kg DROP NOT NULL;
+ALTER TABLE meeiro_cacau DROP CONSTRAINT IF EXISTS meeiro_cacau_acao_check;
+ALTER TABLE meeiro_cacau ADD CONSTRAINT meeiro_cacau_acao_check CHECK (
+    (acao IN ('colheu','levou','devolveu') AND kg IS NOT NULL) OR (acao = 'trabalhou' AND kg IS NULL AND valor > 0)
+    OR (acao = 'acertou' AND kg IS NOT NULL AND valor > 0));
+
 -- Compra parcelada: uma linha por parcela, cada uma no seu mes. A primeira tem parcela = 1; as outras apontam para ela em compra_id
 ALTER TABLE lancamentos ADD COLUMN IF NOT EXISTS compra_id    bigint REFERENCES lancamentos(id);
 ALTER TABLE lancamentos ADD COLUMN IF NOT EXISTS parcela      int;
 ALTER TABLE lancamentos ADD COLUMN IF NOT EXISTS parcelas     int;
 ALTER TABLE lancamentos ADD COLUMN IF NOT EXISTS data_compra  date;
 -- Gasto dividido com o meeiro: o valor inteiro fica no lancamento, e parte_meeiro diz quanto e dele.
--- Quando ele paga, entra como receita na categoria "Acerto do meeiro"
+-- Quando ele paga, entra como receita na categoria "Acerto do meeiro"; quando ele recebe, como custo em "Mão de obra - meeiro"
 ALTER TABLE lancamentos ADD COLUMN IF NOT EXISTS meeiro_id     int REFERENCES meeiros(id);
 ALTER TABLE lancamentos ADD COLUMN IF NOT EXISTS parte_meeiro  numeric(12,2) CHECK (parte_meeiro > 0);
 CREATE INDEX IF NOT EXISTS ix_lanc_compra ON lancamentos (compra_id);
-INSERT INTO categorias (nome, grupo, atividade_id) SELECT 'Acerto do meeiro', 'receita', id FROM atividades WHERE nome = 'Cacau'
+INSERT INTO categorias (nome, grupo, atividade_id)
+SELECT v.nome, v.grupo, a.id FROM (VALUES ('Acerto do meeiro', 'receita'), ('Mão de obra - meeiro', 'custeio')) AS v (nome, grupo), atividades a WHERE a.nome = 'Cacau'
     ON CONFLICT (nome) DO NOTHING;
 
 -- O que tem data para a frente (parcela a vencer) so entra nas contas quando o dia chega
@@ -226,19 +234,24 @@ SELECT s.nome AS safra,
 
 -- Conta do meeiro. Saldo positivo = a fazenda deve para ele; negativo = ele deve para a fazenda
 CREATE OR REPLACE VIEW vw_meeiro AS
-SELECT m.id, m.nome, k.colheu, k.parte_kg, k.levou, k.devolveu, k.parte_kg - k.levou + k.devolveu AS saldo_kg,
-       g.gastos, g.parte_rs, g.pagou, g.pagou - g.parte_rs AS saldo_rs
+SELECT m.id, m.nome, k.colheu, k.parte_kg, k.levou, k.devolveu, k.parte_kg - k.levou + k.devolveu - k.acertou_kg AS saldo_kg,
+       g.gastos, g.parte_rs, g.pagou, g.pagou - g.parte_rs + k.trabalho - g.recebeu + k.acertou_rs AS saldo_rs,
+       k.trabalho, g.recebeu, k.acertou_kg, k.acertou_rs
   FROM meeiros m
  CROSS JOIN LATERAL (
     SELECT COALESCE(SUM(kg) FILTER (WHERE acao = 'colheu'), 0) AS colheu,
            COALESCE(ROUND(SUM(kg * parte) FILTER (WHERE acao = 'colheu'), 2), 0) AS parte_kg,
            COALESCE(SUM(kg) FILTER (WHERE acao = 'levou'), 0) AS levou,
-           COALESCE(SUM(kg) FILTER (WHERE acao = 'devolveu'), 0) AS devolveu
+           COALESCE(SUM(kg) FILTER (WHERE acao = 'devolveu'), 0) AS devolveu,
+           COALESCE(SUM(kg) FILTER (WHERE acao = 'acertou'), 0) AS acertou_kg,
+           COALESCE(SUM(valor) FILTER (WHERE acao = 'acertou'), 0) AS acertou_rs,
+           COALESCE(SUM(valor) FILTER (WHERE acao = 'trabalhou'), 0) AS trabalho
       FROM meeiro_cacau WHERE meeiro_id = m.id AND status = 'confirmado') k
  CROSS JOIN LATERAL (
     SELECT COALESCE(SUM(l.valor) FILTER (WHERE l.parte_meeiro IS NOT NULL), 0) AS gastos,
            COALESCE(SUM(l.parte_meeiro), 0) AS parte_rs,
-           COALESCE(SUM(l.valor) FILTER (WHERE l.parte_meeiro IS NULL AND c.grupo = 'receita'), 0) AS pagou
+           COALESCE(SUM(l.valor) FILTER (WHERE l.parte_meeiro IS NULL AND c.grupo = 'receita'), 0) AS pagou,
+           COALESCE(SUM(l.valor) FILTER (WHERE l.parte_meeiro IS NULL AND c.grupo <> 'receita'), 0) AS recebeu
       FROM lancamentos l JOIN categorias c ON c.id = l.categoria_id
      WHERE l.meeiro_id = m.id AND l.status = 'confirmado' AND l.data <= fn_hoje()) g
  WHERE m.ativo;

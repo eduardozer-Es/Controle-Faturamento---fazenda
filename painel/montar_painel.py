@@ -113,7 +113,7 @@ SELECT nome AS "Resumo", total AS "Total" FROM (
         "sql": """SELECT criado_em::date AS "Data", pessoa AS "Quem mandou", valor AS "Valor", descricao AS "O que foi"
   FROM vw_aguardando_confirmacao ORDER BY criado_em DESC LIMIT 100""",
         "ver": colunas(Valor=REAL, Data={"date_style": "D/M/YYYY"})}),
-    ((26, 0, 12, 7), {
+    ((26, 0, 12, 9), {
         "nome": "Conta do meeiro", "sobre": "Cacau dividido e gastos divididos com o meeiro. Não muda com o filtro de período.", "tipo": "table", "filtro": False,
         "sql": f"""SELECT m.nome AS "Meeiro", i.item AS "Conta", i.quanto AS "Quanto"
   FROM vw_meeiro m CROSS JOIN LATERAL (VALUES
@@ -121,18 +121,20 @@ SELECT nome AS "Resumo", total AS "Total" FROM (
     (3, 'Já ficou com', {QUILO.format('levou')}), (4, 'Entregou', {QUILO.format('devolveu')}),
     (5, 'Acerto em cacau', CASE WHEN saldo_kg < 0 THEN 'Ele deve ' || {QUILO.format('-saldo_kg')}
                                 WHEN saldo_kg > 0 THEN 'A fazenda deve ' || {QUILO.format('saldo_kg')} ELSE 'Acertado' END),
-    (6, 'Parte dele nos gastos', {DINHEIRO.format('parte_rs')}), (7, 'Já pagou', {DINHEIRO.format('pagou')}),
-    (8, 'Acerto em dinheiro', CASE WHEN saldo_rs < 0 THEN 'Ele deve ' || {DINHEIRO.format('-saldo_rs')}
-                                   WHEN saldo_rs > 0 THEN 'Pagou a mais ' || {DINHEIRO.format('saldo_rs')} ELSE 'Acertado' END)
+    (6, 'Parte dele nos gastos', {DINHEIRO.format('parte_rs')}), (7, 'Mão de obra dele', {DINHEIRO.format('trabalho')}),
+    (8, 'Já recebeu', {DINHEIRO.format('recebeu')}), (9, 'Já pagou', {DINHEIRO.format('pagou')}),
+    (10, 'Pago em cacau', {DINHEIRO.format('acertou_rs')}),
+    (11, 'Acerto em dinheiro', CASE WHEN saldo_rs < 0 THEN 'Ele deve ' || {DINHEIRO.format('-saldo_rs')}
+                                    WHEN saldo_rs > 0 THEN 'A fazenda deve ' || {DINHEIRO.format('saldo_rs')} ELSE 'Acertado' END)
   ) AS i (n, item, quanto) ORDER BY m.nome, i.n""",
         "ver": {}}),
-    ((26, 12, 12, 7), {
+    ((26, 12, 12, 9), {
         "nome": "Parcelas a vencer", "sobre": "Cada uma entra nas contas no dia dela. Não muda com o filtro de período.", "tipo": "table", "filtro": False,
         "sql": """SELECT data AS "Data", valor AS "Valor",
        COALESCE(descricao, categoria) || COALESCE(' (' || parcela || '/' || parcelas || ')', '') AS "O que foi", contraparte AS "Loja ou comprador"
   FROM vw_a_vencer ORDER BY data, id LIMIT 100""",
         "ver": colunas(Valor=REAL, Data={"date_style": "D/M/YYYY"})}),
-    ((33, 0, 24, 10), {
+    ((35, 0, 24, 10), {
         "nome": "Últimos lançamentos", "tipo": "table", "filtro": True,
         "sql": """SELECT data AS "Data", valor_com_sinal AS "Valor", categoria AS "Categoria",
        descricao || COALESCE(' (' || parcela || '/' || parcelas || ')', '') AS "O que foi",
