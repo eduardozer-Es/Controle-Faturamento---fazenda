@@ -35,7 +35,8 @@ def manda(de, tipo, corpo, wid=None, ctx=None, assina="segredo", espera=True, nu
 texto = lambda t, de=ANA, **k: manda(de, "text", {"body": t}, **k)
 def ultimas(n=1): return ctl()["enviadas"][-n:]
 def corpo(e): return e.get("text", {}).get("body") or e.get("interactive", {}).get("body", {}).get("text") or e.get("reaction", {}).get("emoji")
-def botao(e, i): return e["interactive"]["action"]["buttons"][i]["reply"]
+sem = lambda x: re.sub(r"^[^\w]+ ", "", x)  # tira o emoji da frente do botao
+def botao(e, i): b = e["interactive"]["action"]["buttons"][i]["reply"]; return {**b, "title": sem(b["title"])}
 def toca(e, i, de=ANA): b = botao(e, i); return manda(de, "interactive", {"type": "button_reply", "button_reply": b})
 def ok(nome, cond, extra=""):
     print(("PASSOU  " if cond else "FALHOU  ") + nome, "" if cond else extra)
@@ -61,6 +62,7 @@ try:
     n = len(ctl()["enviadas"]); texto("paguei 350", wid="wamid.A"); ok("Meta reenviou a mesma mensagem", len(ctl()["enviadas"]) == n)
     # repetido
     ctl(ia=[dict(descricao="Diesel", valor=350, data=hoje, categoria="Combustível")])
+    ok("emojis no resumo e nos botoes", "⛽ Combustível" in corpo(e) and "📲 pix" in corpo(e) and [b["reply"]["title"] for b in e["interactive"]["action"]["buttons"]] == ["✅ Confirmar", "✏️ Corrigir", "❌ Cancelar"], corpo(e))
     texto("350 diesel"); e = ultimas()[0]; ok("avisa repetido", "Parece repetido" in corpo(e) and botao(e, 0)["title"] == "Salvar mesmo assim")
     toca(e, 2); ok("cancelar", nl() == 1 and corpo(ultimas()[0]) == "❌")
     # corrigir por botao e por resposta citada
@@ -84,7 +86,7 @@ try:
     texto("vendi 15 arrobas a 300 deu 5000"); e = ultimas()[0]; ok("conta que nao bate avisa", "diferente do valor" in corpo(e), corpo(e)); toca(e, 0)
     ok("venda de gado", q("SELECT * FROM vendas_outras")[0]["unidade"] == "arroba")
     # retirada
-    ctl(ia=[dict(descricao="Uso pessoal", valor=500, data=hoje, categoria="Retirada")]); texto("tiraram 500"); e = ultimas()[0]; nomes = [b["reply"]["title"] for b in e["interactive"]["action"]["buttons"]]
+    ctl(ia=[dict(descricao="Uso pessoal", valor=500, data=hoje, categoria="Retirada")]); texto("tiraram 500"); e = ultimas()[0]; nomes = [sem(b["reply"]["title"]) for b in e["interactive"]["action"]["buttons"]]
     ok("retirada pergunta de quem, com lista", "de quem" in corpo(e) and nomes == ["Casa", "Ana", "É da fazenda", "Cancelar"], nomes)
     toca(e, 0); e2 = ultimas()[0]; ok("tocar em Casa", "Casa" in corpo(e2) and botao(e2, 0)["title"] == "Confirmar"); toca(e, 1); ok("lista velha nao muda nada", "já foi respondido" in corpo(ultimas()[0])); toca(e2, 0)
     ok("gasto da casa salvo", q("SELECT beneficiario FROM vw_lancamentos ORDER BY id DESC LIMIT 1")[0]["beneficiario"] == "Casa")
@@ -118,7 +120,7 @@ try:
     ctl(ia=[], intencao="conversa"); texto("/pessoas", de=JOAO); ok("comando so para administrador", "Ana" not in corpo(ultimas()[0]))
     # apagar
     texto("apagar o último", de=ANA); e = ultimas()[0]; n = nl(); toca(e, 0); ok("apagar o ultimo", nl() == n - 1 and corpo(ultimas()[0]) == "🗑️")
-    titulos = lambda e: [b["reply"]["title"] for b in e["interactive"]["action"]["buttons"]]; descr = lambda e: [b["reply"].get("description", "") for b in e["interactive"]["action"]["buttons"]]
+    titulos = lambda e: [sem(b["reply"]["title"]) for b in e["interactive"]["action"]["buttons"]]; descr = lambda e: [b["reply"].get("description", "") for b in e["interactive"]["action"]["buttons"]]
     q("INSERT INTO pessoas (nome, whatsapp) VALUES ('Tio','5527955556666') RETURNING 1"); TIO = "5527955556666"
     ctl(ia=[], intencao="desfazer"); texto("tira aquele que eu lancei errado", de=TIO); ok("dito de outro jeito, a IA reconhece", "não tem nenhum" in corpo(ultimas()[0]))
     texto("apagar", de=TIO); ok("apagar sem ter nada", "não tem nenhum" in corpo(ultimas()[0]))
@@ -147,6 +149,8 @@ try:
     ok("audio: a IA recebe o texto", "quatrocentos e cinquenta" in ctl()["pedidos"][-1]["messages"][0]["content"][0]["text"])
     ok("audio: usa os nomes da familia e nao guarda o arquivo", "João" in ult["palavras"] and "Ana" in ult["palavras"] and not os.path.exists(ult["caminho"]), ult)
     n = nl(); fala(texto="Sim."); ok("audio: confirma falando sim", nl() == n + 1 and corpo(ultimas()[0]) == "✅")
+    ctl(ia=[dict(descricao="Frete do adubo", valor=81, data=hoje, categoria="Frete")]); texto("81 frete"); n = nl(); texto("👍"); ok("responder com o emoji confirma", nl() == n + 1)
+    ctl(ia=[dict(descricao="Frete do adubo", valor=82, data=hoje, categoria="Frete")]); texto("82 frete"); n = nl(); texto("❌"); ok("responder com o emoji cancela", nl() == n and corpo(ultimas()[0]) == "❌")
     ctl(ia=[dict(descricao="Uso", valor=62, data=hoje, categoria="Retirada")]); fala(texto="tiraram 62 reais"); ok("audio: pergunta de quem", "de quem" in corpo(ultimas()[0]))
     ctl(ia=[dict(descricao="Uso", valor=62, data=hoje, categoria="Retirada", beneficiario="João")]); fala(texto="João."); ok("audio: resposta curta com nome vale", "João" in corpo(ultimas()[0]) and botao(ultimas()[0], 0)["title"] == "Confirmar"); toca(ultimas()[0], 2)
     n = len(ctl()["pedidos"])

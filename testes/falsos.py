@@ -39,10 +39,10 @@ async def envia(num: str, r: Request):
         assert len(c["interactive"]["body"]["text"]) <= 1024 and len(c["interactive"].get("footer", {}).get("text", "")) <= 60
         a = c["interactive"]["action"]
         if c["interactive"]["type"] == "list":
-            rs = a["sections"][0]["rows"]; assert 1 <= len(rs) <= 10 and all(len(x["title"]) <= 24 for x in rs) and len(a["button"]) <= 20
+            rs = a["sections"][0]["rows"]; assert 1 <= len(rs) <= 10 and all(len(x["title"].encode("utf-16-le")) // 2 <= 24 for x in rs) and len(a["button"]) <= 20
             a["buttons"] = [{"reply": x} for x in rs]
         bs = a["buttons"]
-        assert c["interactive"]["type"] == "list" or 1 <= len(bs) <= 3 and all(1 <= len(b["reply"]["title"]) <= 20 for b in bs)
+        assert c["interactive"]["type"] == "list" or 1 <= len(bs) <= 3 and all(1 <= len(b["reply"]["title"].encode("utf-16-le")) // 2 <= 20 for b in bs)
     c["wamid"] = f"wamid.saida{len(E['enviadas'])}-{id(c)}"
     E["enviadas"].append(c)
     return {"messages": [{"id": c["wamid"]}]}

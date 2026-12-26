@@ -461,15 +461,15 @@ def normalizar(it, cats, gente, hoje):
 
 # --------------------------------------------------------------------- conversa
 
-AJUDA = ("Oi! Eu anoto os gastos e as vendas da fazenda.\n\n"
-         "Mande uma *foto do comprovante*, um *áudio* ou escreva, por exemplo:\n"
-         "• paguei 350 de diesel no posto, no pix\n"
-         "• vendi 10 sacas de café a 900\n"
-         "• tirei 500 pra mim\n\n"
-         "Eu mostro o que entendi e só salvo depois que você tocar em *Confirmar*.\n"
-         "Se salvou errado, escreva *apagar* e escolha qual.\n\n"
-         "Escreva *café* para ver o preço do dia.")
-AJUDA_ADMIN = ("\n\n*Para quem cuida do sistema:*\n"
+AJUDA = ("👋 Oi! Eu anoto os gastos e as vendas da fazenda.\n\n"
+         "Mande uma 📸 *foto do comprovante*, um 🎙️ *áudio* ou ✍️ *escreva*, por exemplo:\n"
+         "⛽ paguei 350 de diesel no posto, no pix\n"
+         "☕ vendi 10 sacas de café a 900\n"
+         "👤 tirei 500 pra mim\n\n"
+         "✅ Eu mostro o que entendi e só salvo depois que você tocar em *Confirmar*.\n"
+         "🗑️ Se salvou errado, escreva *apagar* e escolha qual.\n"
+         "📈 Para ver o preço do dia, escreva *café*.")
+AJUDA_ADMIN = ("\n\n🔧 *Para quem cuida do sistema:*\n"
                "/pessoas mostra quem está cadastrado\n"
                "/pessoa João 27999998888 libera alguém\n"
                "/pessoa Maria cadastra sem WhatsApp, para retiradas\n"
@@ -481,10 +481,19 @@ AJUDA_ADMIN = ("\n\n*Para quem cuida do sistema:*\n"
                "/backup mostra quando foi a última cópia de segurança\n"
                "/cafe mostra quem recebe o preço do café e a que horas\n"
                "/cafe 11:00 muda a hora")
+ICONE_CATEGORIA = {
+    "Venda de café": "☕", "Venda de cacau": "🍫", "Venda de gado": "🐂", "Compra de gado": "🐂", "Outros recebimentos": "💰",
+    "Adubo / fertilizante": "🌱", "Mudas / plantio": "🌱", "Defensivos": "🧪", "Mão de obra - diárias": "👷",
+    "Salários e encargos": "👷", "Mão de obra - colheita": "🧺", "Combustível": "⛽", "Manutenção de máquinas": "🔧",
+    "Máquinas e equipamentos": "🚜", "Energia elétrica": "💡", "Frete": "🚚", "Beneficiamento / sacaria": "📦",
+    "Impostos / Funrural": "🏛️", "Benfeitorias": "🏗️", "Ração / sal mineral": "🌾", "Vacina / veterinário": "💉",
+    "Pasto e cerca": "🌿", "Retirada": "👤"}  # categoria nova, criada pela familia, fica com a etiqueta
+ICONE_ATIVIDADE = {"Café": "☕", "Cacau": "🍫", "Gado": "🐂"}
+ICONE_FORMA = {"pix": "📲", "dinheiro": "💵", "boleto": "🧾", "transferencia": "🏦"}
 NOMES_FORMA = {"cartao": "cartão", "transferencia": "transferência"}
 NOMES_UNID = {"saca": "sacas", "kg": "kg", "arroba": "arrobas", "cabeca": "cabeças"}
-SIM = {"sim", "ok", "confirmar", "confirma", "confirmado", "isso", "isso mesmo", "certo", "correto", "pode salvar"}
-NAO = {"nao", "não", "cancelar", "cancela", "cancele", "esquece"}
+SIM = {"sim", "ok", "confirmar", "confirma", "confirmado", "isso", "isso mesmo", "certo", "correto", "pode salvar", "👍", "✅"}
+NAO = {"nao", "não", "cancelar", "cancela", "cancele", "esquece", "👎", "❌"}
 
 
 def pergunta_faltando(d, gente):
@@ -500,13 +509,14 @@ def perguntar(con, r, para, falta):
     """Pergunta o que falta. Para retirada, oferece os nomes para tocar."""
     d, rid = r["dados"], r["id"]
     if not d["valor"]:
-        return enviar_botoes(para, falta + "\nEscreva o valor aqui.", [(f"no:{rid}", "Cancelar")])
+        return enviar_botoes(para, "❓ " + falta + "\n✍️ Escreva o valor aqui.", [(f"no:{rid}", "❌ Cancelar")])
     gente = con.execute("SELECT id, nome FROM pessoas WHERE ativo ORDER BY (nome='Casa') DESC, nome LIMIT 8").fetchall()
-    opcoes = [(f"de:{rid}:{p['id']}", p["nome"]) for p in gente] + [(f"faz:{rid}", "É da fazenda"), (f"no:{rid}", "Cancelar")]
+    opcoes = [(f"de:{rid}:{p['id']}", ("🏠 " if p["nome"] == "Casa" else "👤 ") + p["nome"]) for p in gente] + [
+        (f"faz:{rid}", "🚜 É da fazenda"), (f"no:{rid}", "❌ Cancelar")]
     return enviar(para, {"type": "interactive", "interactive": {
-        "type": "list", "body": {"text": falta[:1024]},
+        "type": "list", "body": {"text": ("👤 " + falta)[:1024]},
         "action": {"button": "Escolher", "sections": [{"title": "De quem é", "rows": [
-            {"id": i, "title": t[:24]} for i, t in opcoes]}]}}})
+            {"id": i, "title": t[:23]} for i, t in opcoes]}]}}})
 
 
 def montar_resumo(con, d, hoje):
@@ -539,7 +549,9 @@ def montar_resumo(con, d, hoje):
     if d["descricao"]:
         linhas.append(f"📝 {d['descricao']}")
     linhas.append(f"📅 {data_br(d['data'])}")
-    linhas.append(f"🏷️ {d['categoria']}{' *(categoria nova)*' if d['categoria_nova'] else ''} · {d['atividade']}")
+    icone, onde = ICONE_CATEGORIA.get(d["categoria"], "🏷️"), ICONE_ATIVIDADE.get(d["atividade"], "")
+    linhas.append(f"{icone} {d['categoria']}{' 🆕 *(categoria nova)*' if d['categoria_nova'] else ''} · "
+                  f"{onde + ' ' if onde and onde != icone else ''}{d['atividade']}")
     if d["quantidade"]:
         tipo = f" de {d['tipo_cafe']}" if d["tipo_cafe"] else ""
         linhas.append(f"⚖️ {quantidade_br(d['quantidade'])} {NOMES_UNID[d['unidade']]}{tipo} "
@@ -549,11 +561,11 @@ def montar_resumo(con, d, hoje):
     if d["contraparte"]:
         linhas.append(f"🏪 {d['contraparte']}")
     if d["forma_pagamento"]:
-        linhas.append(f"💳 {NOMES_FORMA.get(d['forma_pagamento'], d['forma_pagamento'])}")
+        linhas.append(f"{ICONE_FORMA.get(d['forma_pagamento'], '💳')} {NOMES_FORMA.get(d['forma_pagamento'], d['forma_pagamento'])}")
     if avisos:
         linhas.append("")
         linhas += [f"⚠️ {a}" for a in avisos]
-    linhas += ["", "Está certo?"]
+    linhas += ["", "👇 Está certo?"]
     return "\n".join(linhas), bool(rep)
 
 
@@ -566,13 +578,13 @@ def apresentar(con, r, pessoa, para, hoje):
     else:
         texto, repetido = montar_resumo(con, d, hoje)
         if repetido:
-            ok = "Salvar mesmo assim"
+            ok = "✅ Salvar mesmo assim"
         elif d["categoria_nova"]:
-            ok = "Criar e salvar" if pessoa["admin"] else "Pedir e salvar"
+            ok = "🆕 Criar e salvar" if pessoa["admin"] else "🙋 Pedir e salvar"
         else:
-            ok = "Confirmar"
-        wamid = enviar_botoes(para, texto, [(f"ok:{r['id']}", ok), (f"ed:{r['id']}", "Corrigir"),
-                                            (f"no:{r['id']}", "Cancelar")])
+            ok = "✅ Confirmar"
+        wamid = enviar_botoes(para, texto, [(f"ok:{r['id']}", ok), (f"ed:{r['id']}", "✏️ Corrigir"),
+                                            (f"no:{r['id']}", "❌ Cancelar")])
         estado = "aguardando"
     con.execute("UPDATE bot_rascunhos SET estado=%s, wamid_resumo=%s, atualizado_em=now() WHERE id=%s",
                 (estado, wamid, r["id"]))
@@ -635,7 +647,7 @@ def confirmar(con, r, pessoa, m):
                            WHERE id=%s AND estado='aguardando'""", (r["id"],)).rowcount
         if n:
             registrar(con, pessoa, para, "pediu categoria nova", r["dados"], r["id"])
-            enviar_texto(para, f"Pedi a aprovação da categoria *{r['dados']['categoria']}*. "
+            enviar_texto(para, f"⏳ Pedi a aprovação da categoria *{r['dados']['categoria']}*. "
                                "Assim que aprovarem, eu salvo e te aviso.")
             pedir_aprovacao(con, r["id"])
         return
@@ -643,11 +655,11 @@ def confirmar(con, r, pessoa, m):
         if gravar(con, r["id"], "aguardando", pessoa, para):
             reagir(para, m["wamid"], "✅")
         else:
-            enviar_texto(para, "Esse aí já estava resolvido. Não mudei nada.")
+            enviar_texto(para, "👌 Esse aí já estava resolvido. Não mudei nada.")
     except UniqueViolation:
         con.execute("UPDATE bot_rascunhos SET estado='cancelado', atualizado_em=now() WHERE id=%s", (r["id"],))
         registrar(con, pessoa, para, "tentou repetir comprovante", r["dados"], r["id"])
-        enviar_texto(para, "Esse comprovante já tinha sido lançado, então não salvei de novo.")
+        enviar_texto(para, "🔁 Esse comprovante já tinha sido lançado, então não salvei de novo.")
 
 
 def pedir_aprovacao(con, rid):
@@ -656,9 +668,9 @@ def pedir_aprovacao(con, rid):
     d = r["dados"]
     for a in con.execute("SELECT whatsapp FROM pessoas WHERE admin AND ativo AND whatsapp IS NOT NULL").fetchall():
         try:
-            enviar_botoes(a["whatsapp"], f"*{r['pessoa']}* quer criar a categoria *{d['categoria']}* ({d['grupo']}), "
+            enviar_botoes(a["whatsapp"], f"🆕 *{r['pessoa']}* quer criar a categoria *{d['categoria']}* ({d['grupo']}), "
                                          f"para este lançamento:\n{reais(d['valor'])} · {d['descricao']}\n\nAprova?",
-                          [(f"ap:{rid}", "Aprovar"), (f"re:{rid}", "Usar outra")])
+                          [(f"ap:{rid}", "✅ Aprovar"), (f"re:{rid}", "↩️ Usar outra")])
         except (httpx.HTTPError, ErroAviso):
             log.warning("Nao consegui avisar o administrador")
     con.execute("UPDATE bot_rascunhos SET avisado_em=now() WHERE id=%s", (rid,))
@@ -676,7 +688,7 @@ def clique(con, pessoa, m, botao, hoje):
         return desfazer(con, pessoa, para)
     if acao == "ve":  # escolheu na lista do que apagar
         u = pode_apagar(con, pessoa, lid=int(num))
-        return perguntar_apagar(para, pessoa, u[0], outros=False) if u else enviar_texto(para, "Esse já estava apagado.")
+        return perguntar_apagar(para, pessoa, u[0], outros=False) if u else enviar_texto(para, "👌 Esse já estava apagado.")
     if acao in ("del", "fica"):
         if acao == "fica":
             return reagir(para, m["wamid"], "👍")
@@ -691,7 +703,7 @@ def clique(con, pessoa, m, botao, hoje):
                       LEFT JOIN pessoas b ON b.id=l.beneficiario_id WHERE l.id=%s""", (int(num),)).fetchone()
                 registrar(con, pessoa, para, "apagou", l, lancamento_id=int(num),
                           detalhe=f"lançado por {l['dono']}" if l["dono"] != pessoa["nome"] else None)
-        return reagir(para, m["wamid"], "🗑️") if n else enviar_texto(para, "Esse já estava apagado.")
+        return reagir(para, m["wamid"], "🗑️") if n else enviar_texto(para, "👌 Esse já estava apagado.")
 
     r = rascunho(con, int(num))
     if not r:
@@ -715,7 +727,7 @@ def clique(con, pessoa, m, botao, hoje):
             aviso = (f"A categoria *{r['dados']['categoria']}* não foi aprovada. "
                      f"Qual categoria uso para {reais(r['dados']['valor'])} de {r['dados']['descricao']}?")
         if not feito:
-            return enviar_texto(para, "Esse pedido já estava resolvido.")
+            return enviar_texto(para, "👌 Esse pedido já estava resolvido.")
         reagir(para, m["wamid"], "✅")
         try:
             wamid = enviar_texto(dono["whatsapp"], aviso)
@@ -727,10 +739,10 @@ def clique(con, pessoa, m, botao, hoje):
     if r["pessoa_id"] != pessoa["id"]:
         return
     if r["estado"] not in ("aguardando", "corrigindo"):
-        return enviar_texto(para, "Esse aí já estava resolvido. Não mudei nada.")
+        return enviar_texto(para, "👌 Esse aí já estava resolvido. Não mudei nada.")
     if acao in ("de", "faz"):
         if r["estado"] != "corrigindo" or not pergunta_faltando(r["dados"], []):
-            return enviar_texto(para, "Isso já foi respondido. Use os botões do resumo mais novo.")
+            return enviar_texto(para, "👆 Isso já foi respondido. Use os botões do resumo mais novo.")
         if acao == "faz":
             return corrigir(con, r, pessoa, m, "Não é retirada nem gasto da casa. É gasto da fazenda (custeio).", hoje)
         p = con.execute("SELECT nome FROM pessoas WHERE id=%s AND ativo", (int(extra) if extra.isdigit() else 0,)).fetchone()
@@ -743,13 +755,13 @@ def clique(con, pessoa, m, botao, hoje):
     if acao == "ok":
         if r["estado"] == "corrigindo":  # tocou em Corrigir e desistiu
             if pergunta_faltando(r["dados"], []):
-                return enviar_texto(para, "Ainda falta uma informação. Responda à pergunta que eu fiz.")
+                return enviar_texto(para, "❓ Ainda falta uma informação. Responda à pergunta que eu fiz.")
             con.execute("UPDATE bot_rascunhos SET estado='aguardando' WHERE id=%s", (r["id"],))
         confirmar(con, r, pessoa, m)
     elif acao == "ed":
         con.execute("UPDATE bot_rascunhos SET estado='corrigindo', atualizado_em=now() WHERE id=%s", (r["id"],))
-        enviar_texto(para, "O que está errado? Escreva do seu jeito, por exemplo:\n"
-                           "• o valor é 380\n• foi ontem\n• é do cacau\n• a categoria é frete")
+        enviar_texto(para, "✏️ O que está errado? Escreva do seu jeito, por exemplo:\n"
+                           "💵 o valor é 380\n📅 foi ontem\n🍫 é do cacau\n🚚 a categoria é frete")
     else:
         con.execute("UPDATE bot_rascunhos SET estado='cancelado', atualizado_em=now() WHERE id=%s", (r["id"],))
         registrar(con, pessoa, para, "cancelou antes de salvar", r["dados"], r["id"])
@@ -761,7 +773,7 @@ def corrigir(con, r, pessoa, m, texto, hoje):
                                           anexo=anexo_salvo(r["comprovante_path"]), atual=r["dados"])
     somar_tokens(con, m, te, ts)
     if not saida["lancamentos"]:
-        return enviar_texto(m["de"], "Não entendi a correção. Escreva só o que muda, por exemplo: o valor é 380")
+        return enviar_texto(m["de"], "🤔 Não entendi a correção. Escreva só o que muda, por exemplo: o valor é 380")
     novo = normalizar(saida["lancamentos"][0], cats, gente, hoje)
     con.execute("UPDATE bot_rascunhos SET dados=%s, texto=concat_ws(E'\\n', texto, %s::text), atualizado_em=now() "
                 "WHERE id=%s", (Jsonb(novo), texto, r["id"]))
@@ -788,7 +800,7 @@ def novo_lancamento(con, pessoa, m, texto, media_id, hoje):
         ja = con.execute("""SELECT data, valor FROM lancamentos
                             WHERE comprovante_hash=%s AND status<>'cancelado'""", (h,)).fetchone()
         if ja:
-            return enviar_texto(para, f"Esse comprovante já foi lançado: {reais(ja['valor'])} em {ja['data']:%d/%m/%Y}. "
+            return enviar_texto(para, f"🔁 Esse comprovante já foi lançado: {reais(ja['valor'])} em {ja['data']:%d/%m/%Y}. "
                                       "Não salvei de novo.")
     saida, cats, gente, te, ts = entender(con, pessoa["nome"], hoje, texto, anexo=bloco)
     somar_tokens(con, m, te, ts)
@@ -808,10 +820,10 @@ def novo_lancamento(con, pessoa, m, texto, media_id, hoje):
     elif saida["intencao"] == "desfazer":
         desfazer(con, pessoa, para, texto)
     elif saida["intencao"] == "pergunta":
-        enviar_texto(para, "Ainda não respondo perguntas por aqui. Os totais e gráficos estão no painel. "
-                           "Para o preço do café, escreva *café*.")
+        enviar_texto(para, "📊 Ainda não respondo perguntas por aqui. Os totais e gráficos estão no painel.\n"
+                           "☕ Para o preço do café, escreva *café*.")
     elif media_id:
-        enviar_texto(para, "Não achei nenhum pagamento nessa foto. Mande mais de perto ou escreva o valor e o que foi.")
+        enviar_texto(para, "🔍 Não achei nenhum pagamento nessa foto. Mande mais de perto ou escreva o valor e o que foi.")
     else:
         enviar_texto(para, AJUDA)
 
@@ -831,10 +843,10 @@ def pode_apagar(con, pessoa, lid=None, so_dela=False, quantos=1):
 
 def perguntar_apagar(para, pessoa, u, outros):
     de = f"\n👤 Lançado por {u['dono']}" if pessoa["admin"] else ""
-    enviar_botoes(para, f"Apagar este lançamento?\n\n*{reais(u['valor'])}* · {u['descricao'] or u['categoria']}\n"
-                        f"📅 {u['data']:%d/%m/%Y} · {u['categoria']}{de}",
-                  [(f"del:{u['id']}", "Apagar"), (f"fica:{u['id']}", "Deixar como está")]
-                  + ([("lista:1", "Ver outros")] if outros else []))
+    enviar_botoes(para, f"🗑️ Apagar este lançamento?\n\n*{reais(u['valor'])}* · {u['descricao'] or u['categoria']}\n"
+                        f"📅 {u['data']:%d/%m/%Y}\n{ICONE_CATEGORIA.get(u['categoria'], '🏷️')} {u['categoria']}{de}",
+                  [(f"del:{u['id']}", "🗑️ Apagar"), (f"fica:{u['id']}", "👍 Deixar como está")]
+                  + ([("lista:1", "📋 Ver outros")] if outros else []))
 
 
 def desfazer(con, pessoa, para, texto=""):
@@ -843,20 +855,20 @@ def desfazer(con, pessoa, para, texto=""):
     abertos = con.execute("""SELECT id, dados FROM bot_rascunhos WHERE pessoa_id=%s AND estado IN ('aguardando','corrigindo')
                              AND atualizado_em > now() - interval '1 day' ORDER BY id DESC LIMIT 2""", (pessoa["id"],)).fetchall()
     if not todos and not abertos:
-        return enviar_texto(para, "Você não tem nenhum lançamento salvo para apagar.")
+        return enviar_texto(para, "📭 Você não tem nenhum lançamento salvo para apagar.")
     if "ultim" in sem_acento(texto) and not abertos:
         dela = pode_apagar(con, pessoa, so_dela=True)
         if dela:
             return perguntar_apagar(para, pessoa, dela[0], outros=len(todos) > 1)
     if len(todos) == 1 and not abertos:
         return perguntar_apagar(para, pessoa, todos[0], outros=False)
-    linhas = [(f"no:{r['id']}", reais(r["dados"]["valor"] or 0), f"Ainda não salvo · {r['dados']['descricao']}") for r in abertos]
-    linhas += [(f"ve:{u['id']}", reais(u["valor"]), f"{u['data']:%d/%m} · " + (f"{u['dono']} · " if pessoa["admin"] else "")
+    linhas = [(f"no:{r['id']}", "⏳ " + reais(r["dados"]["valor"] or 0), f"Ainda não salvo · {r['dados']['descricao']}") for r in abertos]
+    linhas += [(f"ve:{u['id']}", f"{ICONE_CATEGORIA.get(u['categoria'], '🏷️')} {reais(u['valor'])}", f"{u['data']:%d/%m} · " + (f"{u['dono']} · " if pessoa["admin"] else "")
                 + (u["descricao"] or u["categoria"])) for u in todos]
     enviar(para, {"type": "interactive", "interactive": {
-        "type": "list", "body": {"text": "Qual lançamento você quer apagar? Toque em *Escolher*."},
+        "type": "list", "body": {"text": "🗑️ Qual lançamento você quer apagar? Toque em *Escolher*."},
         "action": {"button": "Escolher", "sections": [{"title": "Mais novos primeiro", "rows": [
-            {"id": i, "title": t[:24], "description": d[:72]} for i, t, d in linhas]}]}}})
+            {"id": i, "title": t[:23], "description": d[:72]} for i, t, d in linhas]}]}}})
 
 
 ICONES = {"confirmou": "✅", "apagou": "🗑️", "corrigiu": "✏️", "cancelou antes de salvar": "❌", "mandou": "📩",
@@ -878,7 +890,7 @@ def mostrar_log(con, para, resto):
          ORDER BY id DESC LIMIT %(n)s""",
                          {"ret": so_retirada, "txt": "" if so_retirada else filtro.lower(), "num": num, "n": quantos}).fetchall()
     if not linhas:
-        return enviar_texto(para, "Nada no registro para essa busca.")
+        return enviar_texto(para, "🔍 Nada no registro para essa busca.")
     blocos = []
     for r in reversed(linhas):
         partes = []
@@ -1043,7 +1055,7 @@ def texto_cafe(con, dia, hoje):
             f" {'⬆️ subiu' if dif > 0 else '⬇️ caiu'} R$ {quantidade_br(abs(dif))}"
         corpo.append(f"*{li['tipo']}:* R$ {quantidade_br(li['preco'])}{mudou}")
     antes = [li["dia_anterior"] for li in linhas if li["dia_anterior"]]
-    corpo += ["", "Saca de 60 kg" + (f", comparado com {max(antes):%d/%m}" if antes else "") + ". Fonte: CCCV, de Vitória."]
+    corpo += ["", "⚖️ Saca de 60 kg" + (f", comparado com {max(antes):%d/%m}" if antes else ""), "📍 Fonte: CCCV, de Vitória"]
     return "\n".join(corpo)
 
 
@@ -1056,7 +1068,7 @@ def pediu_cafe(texto):
 
 
 def mandar_preco(para, texto):
-    enviar_botoes(para, texto, [("cafe:1", "Quero amanhã")], "Para não receber, escreva: parar café")
+    enviar_botoes(para, texto, [("cafe:1", "☕ Quero amanhã")], "Para não receber, escreva: parar café")
 
 
 def responder_cafe(con, pessoa, para, agora=None):
@@ -1067,14 +1079,14 @@ def responder_cafe(con, pessoa, para, agora=None):
         atualizar_precos(con, hoje, espera_min=10)
         dia = dia_do_preco(con)
     if dia is None:
-        return enviar_texto(para, "Não consegui ver o preço do café agora. Tente de novo mais tarde.")
+        return enviar_texto(para, "😕 Não consegui ver o preço do café agora. Tente de novo mais tarde.")
     texto = texto_cafe(con, dia, hoje)
     if dia != hoje and hoje.weekday() < 5:
-        texto += "\nO de hoje ainda não saiu."
+        texto += "\n⏳ O de hoje ainda não saiu."
     if agora >= datetime.combine(hoje, hora, FUSO):
         return mandar_preco(para, texto)
     # antes da hora do aviso, o botao nao garantiria o de amanha (sao 24 horas): o aviso de hoje e que leva o botao
-    enviar_texto(para, texto + (f"\n\nHoje às {hora_br(hora)} eu mando de novo." if pessoa["recebe_cafe"] else ""))
+    enviar_texto(para, texto + (f"\n\n⏰ Hoje às {hora_br(hora)} eu mando de novo." if pessoa["recebe_cafe"] else ""))
 
 
 def quem_recebe(con, agora):
@@ -1127,7 +1139,7 @@ def comando_cafe(con, pessoa, para, resto):
     if resto:
         t = re.fullmatch(r"(\d{1,2})(?:[:h](\d\d)?)?", resto.lower())
         if not t or not (6 <= int(t[1]) <= 20 and int(t[2] or 0) < 60):
-            return enviar_texto(para, "Escreva a hora assim: */cafe 11:00*. Pode ser das 6:00 às 20:59.")
+            return enviar_texto(para, "⏰ Escreva a hora assim: */cafe 11:00*. Pode ser das 6:00 às 20:59.")
         hora = f"{int(t[1]):02d}:{t[2] or '00'}"
         con.execute("""INSERT INTO bot_config (chave, valor) VALUES ('cafe_hora', %s)
                        ON CONFLICT (chave) DO UPDATE SET valor=EXCLUDED.valor, quando=now()""", (hora,))
@@ -1173,7 +1185,7 @@ def comando(con, pessoa, para, texto):
     if cmd == "/pendentes":
         ids = [r["id"] for r in con.execute("SELECT id FROM bot_rascunhos WHERE estado='aguardando_admin' ORDER BY id")]
         if not ids:
-            return enviar_texto(para, "Nenhuma categoria esperando aprovação.")
+            return enviar_texto(para, "👌 Nenhuma categoria esperando aprovação.")
         for i in ids[:10]:
             pedir_aprovacao(con, i)
         return
@@ -1183,25 +1195,25 @@ def comando(con, pessoa, para, texto):
         if fone and len(fone) in (10, 11):
             fone = "55" + fone
         if fone and not (fone.startswith("55") and len(fone) in (12, 13)):
-            return enviar_texto(para, "Esse número parece errado. Use DDD e número, por exemplo: /pessoa João 27999998888")
+            return enviar_texto(para, "😕 Esse número parece errado. Use DDD e número, por exemplo: /pessoa João 27999998888")
         if fone:
             dono = con.execute("SELECT nome FROM pessoas WHERE whatsapp = ANY(%s) AND lower(nome)<>lower(%s)",
                                (variantes(fone), nome)).fetchone()
             if dono:
-                return enviar_texto(para, f"Esse número já é de *{dono['nome']}*.")
+                return enviar_texto(para, f"📱 Esse número já é de *{dono['nome']}*.")
         p = con.execute("SELECT id FROM pessoas WHERE lower(nome)=lower(%s) ORDER BY id LIMIT 1", (nome,)).fetchone()
         if p:
             con.execute("UPDATE pessoas SET ativo=true, whatsapp=COALESCE(%s, whatsapp) WHERE id=%s", (fone, p["id"]))
         else:
             con.execute("INSERT INTO pessoas (nome, whatsapp) VALUES (%s,%s)", (nome[:60], fone))
         registrar(con, pessoa, para, "cadastrou pessoa", detalhe=f"{nome[:60]} {fone_br(fone)}")
-        return enviar_texto(para, f"*{nome}* cadastrado." + (" Peça para mandar um *oi* para este número." if fone else ""))
+        return enviar_texto(para, f"✅ *{nome}* cadastrado." + ("\n👋 Peça para mandar um *oi* para este número." if fone else ""))
     if cmd == "/remover" and resto:
         n = con.execute("UPDATE pessoas SET ativo=false WHERE lower(nome)=lower(%s) AND id<>%s AND ativo",
                         (resto, pessoa["id"])).rowcount
         if n:
             registrar(con, pessoa, para, "tirou o acesso", detalhe=resto[:60])
-        return enviar_texto(para, f"*{resto}* não tem mais acesso." if n else "Não achei essa pessoa. Veja em /pessoas")
+        return enviar_texto(para, f"🚫 *{resto}* não tem mais acesso." if n else "🔍 Não achei essa pessoa. Veja em /pessoas")
     return enviar_texto(para, AJUDA + AJUDA_ADMIN)
 
 
@@ -1224,7 +1236,7 @@ def tratar(con, m):
         enviar_texto(para, f"🎙️ Ouvi: _{falado}_")
         tipo, msg = "text", {**msg, "text": {"body": falado}}  # daqui em diante e igual a uma mensagem escrita
     if tipo not in ("text", "image", "document"):
-        return enviar_texto(para, "Só entendo texto, áudio, foto e PDF por enquanto.")
+        return enviar_texto(para, "😕 Só entendo texto, áudio, foto e PDF por enquanto.")
 
     corpo = msg[tipo]
     texto = limpo(corpo.get("body") if tipo == "text" else corpo.get("caption"), 2000)
@@ -1237,8 +1249,8 @@ def tratar(con, m):
         if re.fullmatch(r"(parar?|pare|voltar?)( o| de mandar( o)?)? cafe", sem_acento(simples)):
             volta = simples.startswith("volt")
             con.execute("UPDATE pessoas SET recebe_cafe=%s WHERE id=%s", (volta, pessoa["id"]))
-            return enviar_texto(para, f"Pronto! Volto a mandar o preço do café todo dia, às {hora_br(hora_do_aviso(con))}."
-                                if volta else "Pronto, não mando mais o preço do café todo dia. Para ver quando quiser, "
+            return enviar_texto(para, f"☕ Pronto! Volto a mandar o preço do café todo dia, às {hora_br(hora_do_aviso(con))}."
+                                if volta else "🔕 Pronto, não mando mais o preço do café todo dia. Para ver quando quiser, "
                                               "escreva *café*. Para voltar a receber, escreva *voltar café*.")
         if len(texto) <= 60 and PEDE_APAGAR.match(sem_acento(simples)):  # antes de tudo: no meio de uma correcao tambem vale
             return desfazer(con, pessoa, para, texto)
@@ -1252,12 +1264,12 @@ def tratar(con, m):
             if len(esp) == 1:
                 return clique(con, pessoa, m, ("ok:" if simples in SIM else "no:") + str(esp[0]["id"]), hoje)
             if esp:
-                return enviar_texto(para, f"Tem {len(esp)} esperando. Toque no botão de cada um, por favor.")
+                return enviar_texto(para, f"👆 Tem {len(esp)} esperando. Toque no botão de cada um, por favor.")
 
     n = con.execute("SELECT count(*) AS n FROM bot_mensagens WHERE pessoa_id=%s AND recebida_em > now() - interval '1 day'",
                     (pessoa["id"],)).fetchone()["n"]
     if n > LIMITE_DIA:
-        return enviar_texto(para, "Muitas mensagens hoje. Por segurança, volto a ler amanhã.") if n == LIMITE_DIA + 1 else None
+        return enviar_texto(para, "🛑 Muitas mensagens hoje. Por segurança, volto a ler amanhã.") if n == LIMITE_DIA + 1 else None
 
     if tipo == "text":
         citado = (msg.get("context") or {}).get("id")
@@ -1284,14 +1296,14 @@ def processar(m):
         except ErroAviso as e:
             estado = "erro"
             try:
-                enviar_texto(m["de"], str(e))
+                enviar_texto(m["de"], f"😕 {e}")
             except Exception:
                 log.warning("Nao consegui avisar do erro")
         except Exception:
             estado = "erro"
             log.exception("Erro na mensagem %s", m["seq"])
             try:
-                enviar_texto(m["de"], "Deu um problema aqui e não salvei nada dessa mensagem. Mande de novo, por favor.")
+                enviar_texto(m["de"], "⚠️ Deu um problema aqui e não salvei nada dessa mensagem. Mande de novo, por favor.")
             except Exception:
                 log.warning("Nao consegui avisar do erro")
         con.execute("UPDATE bot_mensagens SET estado=%s WHERE wamid=%s", (estado, m["wamid"]))
