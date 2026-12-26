@@ -336,8 +336,8 @@ const semNada=(t,x)=>{document.querySelector("main").innerHTML=`<div class="card
 addEventListener("hashchange",()=>{if(!self.AMOSTRA)location.reload()});
 (async()=>{
  if(!chave&&!self.AMOSTRA)return semNada("Painel da fazenda","Escreva <b>painel</b> para o bot no WhatsApp. Ele manda o link com as contas daquele momento.");
- try{const r=await pedir(self.AMOSTRA?"dados.json":"retrato.json");if(!r.ok)throw r.status;D=await r.json()}
- catch(e){return e===403?semNada("Este link foi cancelado","Escreva <b>painel</b> para o bot no WhatsApp e ele manda outro."):semNada("Não consegui abrir","Confira a internet e se o <b>Tailscale</b> está ligado neste aparelho. Depois, abra o link de novo.")}
+ try{const r=await pedir(self.AMOSTRA?"dados.json":"retrato.json");if(r.status===403)throw(await r.json()).erro;if(!r.ok)throw 0;D=await r.json()}
+ catch(e){return e==="outro aparelho"?semNada("Este link é de outro aparelho","Escreva <b>painel</b> para o bot no WhatsApp e ele manda um para este."):e==="cancelado"?semNada("Este link foi cancelado","Escreva <b>painel</b> para o bot no WhatsApp e ele manda outro."):semNada("Não consegui abrir","Confira a internet e abra o link de novo. Se continuar, a fazenda pode estar sem luz ou sem internet.")}
  E.ref=hoje().slice(0,7);larg=innerWidth;pinta();olho.observe(document.body);
 })();
 }

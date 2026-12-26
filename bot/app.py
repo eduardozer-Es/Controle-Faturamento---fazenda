@@ -1981,26 +1981,25 @@ def mandar_painel(con, pessoa, para):
     agora = datetime.now(FUSO)
     chave = painel.novo_retrato(con, pessoa, agora)
     registrar(con, pessoa, para, "pediu o painel")
-    rede = ("🌐 Abre em qualquer aparelho. Quem tiver o link vê as contas, então não encaminhe." if painel.modo(con) == "internet" else
-            "📶 Abre com o *Tailscale* ligado no aparelho. Sem ele, aparece \"Not Found\".")
+    rede = (f"📱 Ele é só seu: fica preso aos aparelhos que abrirem no primeiro dia (até {painel.APARELHOS_MAX}). Para outro aparelho, peça outro link."
+            + ("\n📶 Só abre com o *Tailscale* ligado. Sem ele, aparece \"Not Found\"." if painel.modo(con) == "tailscale" else ""))
     enviar_texto(para, f"🖥️ *Painel da fazenda*\n📅 Retrato de {agora:%d/%m/%Y} às {agora:%H:%M}\n\n{casa}#{chave}\n\n"
                        f"📌 Este link não vence, e o que está nele não muda mais. Para ver as contas mais novas, escreva *painel* de novo.\n{rede}"
                        + ("\n\n⚙️ */painel ajustes*" if pessoa["admin"] else ""))
 
 
 def comando_painel(con, pessoa, para, resto):
-    """/painel manda o link; ajustes, ligar, internet, desligar e cancelar."""
+    """/painel manda o link; ajustes, ligar, tailscale, desligar e cancelar."""
     faz = sem_acento(resto)
     if not faz:
         return mandar_painel(con, pessoa, para)
-    if faz in ("ligar", "internet", "ligar internet", "desligar"):
-        novo = {"ligar": "ligado", "desligar": "desligado"}.get(faz, "internet")
+    if faz in ("ligar", "internet", "tailscale", "desligar"):
+        novo = {"tailscale": "tailscale", "desligar": "desligado"}.get(faz, "internet")
         painel.guardar(con, "painel", novo)
-        registrar(con, pessoa, para, {"ligado": "ligou o painel pelo Tailscale", "internet": "abriu o painel para a internet"}.get(novo, "desligou o painel"))
+        registrar(con, pessoa, para, {"tailscale": "deixou o painel só no Tailscale", "internet": "ligou o painel"}.get(novo, "desligou o painel"))
         return enviar_texto(para, {
-            "ligado": "🟢 *Painel ligado, só pelo Tailscale.* Para o resto da internet, ele não existe.\nEscreva *painel* para receber o link.",
-            "internet": "🌐 *Painel aberto para a internet.* Os links, inclusive os antigos, abrem em qualquer aparelho, sem senha: quem tiver um deles vê as contas.\n"
-                        "Para fechar de novo, */painel ligar*. Para matar os links antigos, */painel cancelar*.",
+            "internet": "🟢 *Painel ligado.* Abre em qualquer internet, só para quem recebeu o link.\nEscreva *painel* para receber o seu.",
+            "tailscale": "📶 *Painel só pelo Tailscale.* Para o resto da internet, ele não existe, nem com o link.\nPara abrir de novo para todos os autorizados, */painel ligar*.",
             "desligado": "⚪ *Painel desligado.* Nenhum link abre. Para voltar, */painel ligar*."}[novo])
     if faz in ("cancelar", "apagar"):
         n = con.execute("UPDATE painel_retratos SET cancelado_em=now() WHERE cancelado_em IS NULL").rowcount
@@ -2008,9 +2007,9 @@ def comando_painel(con, pessoa, para, resto):
         return enviar_texto(para, f"🔒 Cancelei {n} link{'' if n == 1 else 's'} do painel. Para um novo, escreva *painel*.")
     links = con.execute("""SELECT p.nome, count(*) AS n, max(r.criado_em) AS ultimo FROM painel_retratos r JOIN pessoas p ON p.id = r.pessoa_id
                             WHERE r.cancelado_em IS NULL GROUP BY 1 ORDER BY 1""").fetchall()
-    corpo = ["🖥️ *Ajustes do painel*", {"ligado": "🟢 Ligado, só pelo Tailscale", "internet": "🌐 Aberto para a internet"}.get(painel.modo(con), "⚪ Desligado"), "",
+    corpo = ["🖥️ *Ajustes do painel*", {"internet": "🟢 Ligado, em qualquer internet", "tailscale": "📶 Ligado, só pelo Tailscale"}.get(painel.modo(con), "⚪ Desligado"), "",
              "*Links valendo*"] + ([f"👤 {li['nome']}: {li['n']}, o último de {li['ultimo'].astimezone(FUSO):%d/%m às %H:%M}" for li in links] or ["Nenhum"])
-    enviar_texto(para, "\n".join(corpo + ["", "*/painel* manda o link", "*/painel ligar* abre só pelo Tailscale", "*/painel internet* abre em qualquer aparelho",
+    enviar_texto(para, "\n".join(corpo + ["", "*/painel* manda o link", "*/painel ligar* abre em qualquer internet", "*/painel tailscale* abre só pelo Tailscale",
                                           "*/painel desligar* tira do ar", "*/painel cancelar* mata todos os links", "",
                                           "Quem recebe o link é quem pode perguntar as contas. Veja em */consulta*."]))
 

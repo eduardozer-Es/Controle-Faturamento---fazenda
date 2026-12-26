@@ -1,8 +1,9 @@
 """O painel da fazenda: uma pagina que mostra um retrato das contas, tirado na hora em que a pessoa escreve "painel".
 
 O retrato fica guardado, nao muda mais e nao vence: cada pedido gera outro, com outro link. Quem abre:
-  ligado     (e assim que nasce) so aparelho que esta no Tailscale da fazenda; para o resto da internet, "Not Found"
-  internet   qualquer aparelho que tenha o link
+  internet   (e assim que nasce) quem recebeu o link: ele so vai para numero autorizado, e fica preso aos aparelhos que
+             abrirem no primeiro dia. Encaminhado para outra pessoa depois disso, nao abre
+  tailscale  o mesmo, e so em aparelho que esta no Tailscale da fazenda; para o resto da internet, "Not Found"
   desligado  ninguem
 So quem administra muda isso, pelo WhatsApp. A chave do link vem depois do #, que o navegador nao manda na visita, e o banco
 guarda so o resumo (HMAC) dela: quem ler a tabela, ou a copia de seguranca, nao consegue montar o link.
@@ -26,7 +27,9 @@ from fastapi.responses import JSONResponse
 from PIL import Image, ImageOps
 
 AQUI = Path(__file__).with_name("painel_web")
-MODOS = ("ligado", "internet", "desligado")
+MODOS = ("internet", "tailscale", "desligado")
+COOKIE = "__Host-aparelho"    # o prefixo obriga o navegador a so aceitar com https e so deste endereco
+APARELHOS_MAX, APARELHOS_HORAS = 3, 24
 
 
 # --------------------------------------------------------------------- dados
@@ -77,14 +80,24 @@ def novo_retrato(con, pessoa, agora):
     return chave
 
 
-def retrato(con, cabecalhos):
-    """Os dados do retrato desta chave. Se a pessoa que pediu perder a permissao, os links dela param de abrir."""
+def retrato(con, cabecalhos, aparelho):
+    """(dados, motivo): os dados do retrato desta chave, neste aparelho, ou por que nao abre.
+
+    Se a pessoa que pediu perder a permissao, os links dela param de abrir."""
     chave = cabecalhos.get("authorization", "").removeprefix("Bearer ")
     if not re.fullmatch(r"[\w-]{43}", chave):
-        return None
-    r = con.execute("""SELECT r.dados FROM painel_retratos r JOIN pessoas p ON p.id = r.pessoa_id
+        return None, "cancelado"
+    r = con.execute("""SELECT r.id, r.dados, r.aparelhos FROM painel_retratos r JOIN pessoas p ON p.id = r.pessoa_id
                         WHERE r.link_resumo=%s AND r.cancelado_em IS NULL AND p.ativo AND (p.admin OR p.pode_consultar)""", (resumo(chave),)).fetchone()
-    return r and bytes(r["dados"])
+    if not r:
+        return None, "cancelado"
+    deste = resumo("aparelho:" + aparelho)
+    if deste not in r["aparelhos"] and not con.execute(
+            """UPDATE painel_retratos SET aparelhos = aparelhos || %s::text
+                WHERE id=%s AND cardinality(aparelhos) < %s AND criado_em > now() - make_interval(hours => %s)""",
+            (deste, r["id"], APARELHOS_MAX, APARELHOS_HORAS)).rowcount:
+        return None, "outro aparelho"
+    return bytes(r["dados"]), None
 
 
 # --------------------------------------------------------------------- quem abre
@@ -95,7 +108,7 @@ modo_atual = [None]
 def modo(con):
     if modo_atual[0] is None:
         r = con.execute("SELECT valor FROM bot_config WHERE chave='painel'").fetchone()
-        modo_atual[0] = r["valor"] if r and r["valor"] in MODOS else "ligado"
+        modo_atual[0] = r["valor"] if r and r["valor"] in MODOS else "internet"
     return modo_atual[0]
 
 
@@ -141,7 +154,7 @@ def rotas(app, banco, pasta):
         """Antes de tudo: quem nao deveria saber do painel recebe a mesma resposta de um endereco que nao existe."""
         if request.url.path == "/painel" or request.url.path.startswith("/painel/"):
             m = modo_atual[0] or await run_in_threadpool(le_modo)
-            if m == "desligado" or m == "ligado" and not pelo_tailscale(request.headers):
+            if m == "desligado" or m == "tailscale" and not pelo_tailscale(request.headers):
                 return nao_existe()
         return await seguir(request)
 
@@ -155,17 +168,22 @@ def rotas(app, banco, pasta):
 
     @app.get("/painel/retrato.json")
     def pega_retrato(request: Request):
+        aparelho = request.cookies.get(COOKIE, "")
+        if not re.fullmatch(r"[\w-]{43}", aparelho):
+            aparelho = secrets.token_urlsafe(32)
         with banco.connection(timeout=10) as con:
-            corpo = retrato(con, request.headers)
+            corpo, motivo = retrato(con, request.headers, aparelho)
         if not corpo:
-            return Response('{"erro": "link cancelado"}', 403, base, "application/json")
-        return Response(corpo, headers={**base, "Content-Encoding": "gzip"}, media_type="application/json")
+            return JSONResponse({"erro": motivo}, 403, base)
+        r = Response(corpo, headers={**base, "Content-Encoding": "gzip"}, media_type="application/json")
+        r.set_cookie(COOKIE, aparelho, max_age=400 * 86400, path="/", secure=True, httponly=True, samesite="lax")  # renova a cada visita
+        return r
 
     @app.get("/painel/foto/{lancamento}")
     def foto(request: Request, lancamento: int):
         """So a foto de um lancamento que esta no retrato desta chave."""
         with banco.connection(timeout=10) as con:
-            corpo = retrato(con, request.headers)
+            corpo, _ = retrato(con, request.headers, request.cookies.get(COOKIE) or secrets.token_urlsafe(32))
             if not corpo or not any(li["i"] == lancamento and li.get("f") for li in json.loads(gzip.decompress(corpo))["lancamentos"]):
                 return nao_existe()
             r = con.execute("SELECT comprovante_path FROM lancamentos WHERE id=%s", (lancamento,)).fetchone()
