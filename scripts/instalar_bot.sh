@@ -96,7 +96,7 @@ echo "Feita."
 
 passo "3/6 Preparando o banco"
 mkdir -p bot comprovantes modelos
-cp "$BOT_ORIGEM"/Dockerfile "$BOT_ORIGEM"/*.* bot/
+cp -r "$BOT_ORIGEM"/. bot/
 cp "$REPO/docker-compose.override.yml" .
 mkdir -p wifi; cp "$REPO/wifi/nginx.conf" wifi/
 if [ -z "$(le ADMIN_NUMERO)" ]; then   # primeira vez: usa o administrador que ja existe no banco, ou pergunta

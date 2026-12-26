@@ -37,6 +37,8 @@ from psycopg.rows import dict_row, tuple_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
+import painel
+
 FUSO = ZoneInfo("America/Sao_Paulo")
 # servico de IA: endereco, modelo e cabecalho extra vem da configuracao (API no formato /v1/messages)
 MODELO = os.getenv("IA_MODELO", "")
@@ -572,22 +574,9 @@ AJUDA = ("👋 Oi! Eu anoto os gastos e as vendas da fazenda.\n\n"
          "✅ Eu mostro o que entendi e só salvo depois que você tocar em *Confirmar*.\n"
          "🗑️ Se salvou errado, escreva *apagar* e escolha qual.\n"
          "📈 Para ver o café, o cacau e o boi, escreva *preço*.")
-AJUDA_ADMIN = ("\n\n🔧 *Para quem cuida do sistema:*\n"
-               "/pessoas mostra quem está cadastrado\n"
-               "/pessoa João 27999998888 libera alguém\n"
-               "/pessoa Maria cadastra sem WhatsApp, para retiradas\n"
-               "/remover João tira o acesso\n"
-               "/pendentes mostra categorias esperando aprovação\n"
-               "/log mostra quem fez o quê\n"
-               "/log João, ou o número, filtra por pessoa\n"
-               "/log retiradas mostra só as retiradas\n"
-               "/backup mostra quando foi a última cópia de segurança\n"
-               "/meeiro mostra a conta do meeiro, e /meeiro José põe o nome dele\n"
-               "/cafe mostra quem recebe os preços e a que horas\n"
-               "/cafe 11:00 muda a hora\n"
-               "/consulta mostra quem pode perguntar as contas\n"
-               "/consulta João libera ou tira")
-AJUDA_CONSULTA = "\n📊 Para ver as contas, é só perguntar: *quanto gastei este mês?*, *quantos sacos de adubo comprei?* ou *gráfico dos gastos do ano*"
+AJUDA_CONSULTA = "\n📊 Para ver as contas, é só perguntar: *quanto gastei este mês?*"
+AJUDA_MAIS = "\n\n❓ Para ver todas as opções, escreva */ajuda*."
+PEDE_AJUDA = re.compile(r"/?(ajudar?|comandos?|menu|opcoes|funcoes|help)")
 ICONE_CATEGORIA = {
     "Venda de café": "☕", "Venda de cacau": "🍫", "Venda de gado": "🐂", "Compra de gado": "🐂", "Outros recebimentos": "💰",
     "Adubo / fertilizante": "🌱", "Mudas / plantio": "🌱", "Defensivos": "🧪", "Mão de obra - diárias": "👷",
@@ -601,6 +590,33 @@ NOMES_FORMA = {"cartao": "cartão", "transferencia": "transferência"}
 NOMES_UNID = {"saca": "sacas", "kg": "kg", "arroba": "arrobas", "cabeca": "cabeças"}
 SIM = {"sim", "ok", "confirmar", "confirma", "confirmado", "isso", "isso mesmo", "certo", "correto", "pode salvar", "👍", "✅"}
 NAO = {"nao", "não", "cancelar", "cancela", "cancele", "esquece", "👎", "❌"}
+
+
+def ajuda(con, pessoa):
+    """Tudo que esta pessoa pode fazer. Os comandos do sistema so aparecem para quem administra."""
+    blocos = ["📖 *Tudo que você pode fazer*",
+              "✍️ *Anotar* (foto, áudio ou texto)\n"
+              "• paguei 350 de diesel no pix\n• comprei 10 sacos de adubo a 185\n• vendi 10 sacas de café a 900\n"
+              "• comprei 900 de peça em 3 vezes no cartão\n• tirei 500 pra mim\nSó salva depois que você tocar em *Confirmar*.",
+              "🤝 *Meeiro do cacau*\n• colhemos 100 kg de cacau\n• o meeiro vendeu 70 kg\n"
+              "• a mão de obra do meeiro deu 100 e ele pegou 300\n• acerta em cacau o que o meeiro deve",
+              "🗑️ *Consertar*\n• *apagar* mostra os últimos, para você escolher\n• antes de salvar, toque em *Corrigir* e escreva o que muda",
+              "📈 *Preços*\n• *preço* mostra o café, o cacau e o boi\n• *parar preços* e *voltar preços* desligam e ligam a mensagem do dia"]
+    if pode_consultar(pessoa):
+        blocos.append("📊 *Perguntar as contas* (do seu jeito)\n• quanto gastei este mês?\n• com o que mais gastei este ano?\n"
+                      "• quantos sacos de adubo comprei?\n• gastei mais em novembro ou em outubro?\n• gráfico dos gastos por mês\n"
+                      "• quais parcelas ainda faltam?\n• quanto o meeiro deve?")
+        if painel.modo(con) != "desligado":
+            blocos.append("🖥️ *Painel*\n• *painel* manda o link com as contas daquele momento")
+    if pessoa["admin"]:
+        blocos.append("🔧 *Só para quem cuida do sistema*\n"
+                      "/pessoas mostra quem está cadastrado\n/pessoa João 27999998888 libera alguém\n/pessoa Maria cadastra sem WhatsApp, para retiradas\n"
+                      "/remover João tira o acesso\n/consulta mostra quem pode ver as contas\n/consulta João libera ou tira\n"
+                      "/painel ajustes mostra as opções do painel\n/meeiro mostra a conta do meeiro\n/meeiro José põe o nome dele\n"
+                      "/cafe mostra quem recebe os preços\n/cafe 11:00 muda a hora\n/pendentes mostra categorias esperando aprovação\n"
+                      "/log mostra quem fez o quê\n/log João filtra por pessoa\n/log retiradas mostra só as retiradas\n"
+                      "/backup mostra a última cópia de segurança")
+    return "\n\n".join(blocos)
 
 
 def pergunta_faltando(d, gente):
@@ -999,7 +1015,7 @@ def novo_lancamento(con, pessoa, m, texto, media_id, hoje):
     elif media_id:
         enviar_texto(para, "🔍 Não achei nenhum pagamento nessa foto. Mande mais de perto ou escreva o valor e o que foi.")
     else:
-        enviar_texto(para, AJUDA)
+        enviar_texto(para, AJUDA + AJUDA_MAIS)
 
 
 PEDE_APAGAR = re.compile(r"(quero |queria |preciso |pode |da pra |como )?"
@@ -1875,7 +1891,9 @@ def responder_livre(con, quem, hoje, texto, antes, figuras):
             partes.append({"type": "text", "text": f"Esta consulta não rodou:\n<consulta>{c['sql']}</consulta>\n<erro>{erro}</erro>\nCorrija."})
     else:
         raise ErroAviso("Não consegui montar essa conta. Tente perguntar de outro jeito.")
-    vazio = not linhas or all(x is None for li in linhas for x in li)
+    numeros = [x for li in linhas for x in li if isinstance(x, (int, float, Decimal)) and not isinstance(x, bool)]
+    # so zeros e o mesmo que nada: senao "o mes mais caro" de um ano sem gastos seria janeiro
+    vazio = not any(x is not None for li in linhas for x in li) or bool(numeros) and not any(numeros)
     if not vazio and (f := figura_livre(c, linhas)):
         figuras.append(f)
     return (f"🔎 *{limpo(c['titulo'], 90)}*\n\n" + ("📭 Não achei nada assim nos lançamentos." if vazio else texto_livre(c, linhas))
@@ -1939,6 +1957,62 @@ def comando_consulta(con, pessoa, para, resto):
     for p in con.execute("SELECT * FROM pessoas WHERE ativo AND whatsapp IS NOT NULL ORDER BY nome"):
         linhas.append(f"{'✅' if pode_consultar(p) else '⚪'} {p['nome']}")
     enviar_texto(para, "\n".join(linhas + ["", "Para liberar ou tirar, escreva */consulta* e o nome."]))
+
+
+# --------------------------------------------------------------------- painel
+
+PEDE_PAINEL = re.compile(r"/?((me )?(manda|mandar|mande|abre|abrir|abra|quero|ver|mostra|qual)( ver)?( o| do)?( link)?( do| o)? )?(painel|dashboard)( da fazenda)?")
+
+
+def endereco_do_painel(con):
+    r = con.execute("SELECT valor FROM bot_config WHERE chave='endereco'").fetchone()
+    return r and f"https://{r['valor']}/painel/"
+
+
+def mandar_painel(con, pessoa, para):
+    """Tira um retrato das contas de agora e manda o link. So para quem pode ver as contas."""
+    if not pode_consultar(pessoa):
+        return enviar_texto(para, "🔒 O painel ainda não está liberado para você. Peça a quem cuida do sistema.")
+    if painel.modo(con) == "desligado":
+        return enviar_texto(para, "⚪ O painel está desligado." + ("\nPara ligar, mande */painel ligar*." if pessoa["admin"] else " Peça a quem cuida do sistema para ligar."))
+    casa = endereco_do_painel(con)
+    if not casa:
+        return enviar_texto(para, "😕 Ainda não sei o endereço do painel. Mande *painel* de novo.")
+    agora = datetime.now(FUSO)
+    chave = painel.novo_retrato(con, pessoa, agora)
+    registrar(con, pessoa, para, "pediu o painel")
+    rede = ("🌐 Abre em qualquer aparelho. Quem tiver o link vê as contas, então não encaminhe." if painel.modo(con) == "internet" else
+            "📶 Abre com o *Tailscale* ligado no aparelho. Sem ele, aparece \"Not Found\".")
+    enviar_texto(para, f"🖥️ *Painel da fazenda*\n📅 Retrato de {agora:%d/%m/%Y} às {agora:%H:%M}\n\n{casa}#{chave}\n\n"
+                       f"📌 Este link não vence, e o que está nele não muda mais. Para ver as contas mais novas, escreva *painel* de novo.\n{rede}"
+                       + ("\n\n⚙️ */painel ajustes*" if pessoa["admin"] else ""))
+
+
+def comando_painel(con, pessoa, para, resto):
+    """/painel manda o link; ajustes, ligar, internet, desligar e cancelar."""
+    faz = sem_acento(resto)
+    if not faz:
+        return mandar_painel(con, pessoa, para)
+    if faz in ("ligar", "internet", "ligar internet", "desligar"):
+        novo = {"ligar": "ligado", "desligar": "desligado"}.get(faz, "internet")
+        painel.guardar(con, "painel", novo)
+        registrar(con, pessoa, para, {"ligado": "ligou o painel pelo Tailscale", "internet": "abriu o painel para a internet"}.get(novo, "desligou o painel"))
+        return enviar_texto(para, {
+            "ligado": "🟢 *Painel ligado, só pelo Tailscale.* Para o resto da internet, ele não existe.\nEscreva *painel* para receber o link.",
+            "internet": "🌐 *Painel aberto para a internet.* Os links, inclusive os antigos, abrem em qualquer aparelho, sem senha: quem tiver um deles vê as contas.\n"
+                        "Para fechar de novo, */painel ligar*. Para matar os links antigos, */painel cancelar*.",
+            "desligado": "⚪ *Painel desligado.* Nenhum link abre. Para voltar, */painel ligar*."}[novo])
+    if faz in ("cancelar", "apagar"):
+        n = con.execute("UPDATE painel_retratos SET cancelado_em=now() WHERE cancelado_em IS NULL").rowcount
+        registrar(con, pessoa, para, "cancelou os links do painel", detalhe=str(n))
+        return enviar_texto(para, f"🔒 Cancelei {n} link{'' if n == 1 else 's'} do painel. Para um novo, escreva *painel*.")
+    links = con.execute("""SELECT p.nome, count(*) AS n, max(r.criado_em) AS ultimo FROM painel_retratos r JOIN pessoas p ON p.id = r.pessoa_id
+                            WHERE r.cancelado_em IS NULL GROUP BY 1 ORDER BY 1""").fetchall()
+    corpo = ["🖥️ *Ajustes do painel*", {"ligado": "🟢 Ligado, só pelo Tailscale", "internet": "🌐 Aberto para a internet"}.get(painel.modo(con), "⚪ Desligado"), "",
+             "*Links valendo*"] + ([f"👤 {li['nome']}: {li['n']}, o último de {li['ultimo'].astimezone(FUSO):%d/%m às %H:%M}" for li in links] or ["Nenhum"])
+    enviar_texto(para, "\n".join(corpo + ["", "*/painel* manda o link", "*/painel ligar* abre só pelo Tailscale", "*/painel internet* abre em qualquer aparelho",
+                                          "*/painel desligar* tira do ar", "*/painel cancelar* mata todos os links", "",
+                                          "Quem recebe o link é quem pode perguntar as contas. Veja em */consulta*."]))
 
 
 def mostrar_log(con, para, resto):
@@ -2282,7 +2356,7 @@ def aviso_cafe(con, agora):
     dia, falhou = dia_do_preco(con), False
     if dia is None:
         return
-    texto = texto_precos(con, dia, hoje)
+    texto = texto_precos(con, dia, hoje) + "\n\n💡 Esqueceu algum comando? Escreva */ajuda* para ver todas as opções."
     for p in vez:
         try:
             with con.transaction():  # sem internet, desfaz e tenta de novo na proxima volta
@@ -2351,6 +2425,8 @@ def comando(con, pessoa, para, texto):
         return comando_consulta(con, pessoa, para, resto)
     if cmd == "/meeiro":
         return comando_meeiro(con, pessoa, para, resto)
+    if cmd == "/painel":
+        return comando_painel(con, pessoa, para, resto)
     if cmd == "/pendentes":
         ids = [r["id"] for r in con.execute("SELECT id FROM bot_rascunhos WHERE estado='aguardando_admin' ORDER BY id")]
         if not ids:
@@ -2383,7 +2459,7 @@ def comando(con, pessoa, para, texto):
         if n:
             registrar(con, pessoa, para, "tirou o acesso", detalhe=resto[:60])
         return enviar_texto(para, f"🚫 *{resto}* não tem mais acesso." if n else "🔍 Não achei essa pessoa. Veja em /pessoas")
-    return enviar_texto(para, AJUDA + AJUDA_ADMIN)
+    return enviar_texto(para, ajuda(con, pessoa))
 
 
 def tratar(con, m):
@@ -2411,16 +2487,20 @@ def tratar(con, m):
     texto = limpo(corpo.get("body") if tipo == "text" else corpo.get("caption"), 2000)
     if tipo == "text":
         simples = texto.lower().strip(" .!?")
+        if PEDE_AJUDA.fullmatch(sem_acento(simples)):
+            return enviar_texto(para, ajuda(con, pessoa))
         if texto.startswith("/") and pessoa["admin"]:
             return comando(con, pessoa, para, texto)
-        if simples in ("oi", "olá", "ola", "ajuda", "bom dia", "boa tarde", "boa noite", "menu"):
-            return enviar_texto(para, AJUDA + (AJUDA_CONSULTA if pode_consultar(pessoa) else "") + (AJUDA_ADMIN if pessoa["admin"] and simples in ("ajuda", "menu") else ""))
+        if simples in ("oi", "olá", "ola", "bom dia", "boa tarde", "boa noite"):
+            return enviar_texto(para, AJUDA + (AJUDA_CONSULTA if pode_consultar(pessoa) else "") + AJUDA_MAIS)
         if re.fullmatch(r"(parar?|pare|voltar?)( os?| as?| de mandar( os?| as?)?)? (cafe|precos?|cotac(ao|oes))", sem_acento(simples)):
             volta = simples.startswith("volt")
             con.execute("UPDATE pessoas SET recebe_cafe=%s WHERE id=%s", (volta, pessoa["id"]))
             return enviar_texto(para, f"📈 Pronto! Volto a mandar os preços todo dia, às {hora_br(hora_do_aviso(con))}."
                                 if volta else "🔕 Pronto, não mando mais os preços todo dia. Para ver quando quiser, "
                                               "escreva *preço*. Para voltar a receber, escreva *voltar preços*.")
+        if PEDE_PAINEL.fullmatch(sem_acento(simples)):
+            return mandar_painel(con, pessoa, para)
         if len(texto) <= 60 and PEDE_APAGAR.match(sem_acento(simples)):  # antes de tudo: no meio de uma correcao tambem vale
             return desfazer(con, pessoa, para, texto)
         if simples in SIM | NAO:
@@ -2509,6 +2589,17 @@ def trabalhar():
             time.sleep(5)
 
 
+endereco_atual = [None]
+
+
+def lembrar_endereco(casa):
+    casa = casa.strip().lower()
+    if casa != endereco_atual[0] and re.fullmatch(r"([a-z0-9-]+\.)+[a-z][a-z0-9-]*", casa):
+        with banco.connection() as con:
+            painel.guardar(con, "endereco", casa)
+        endereco_atual[0] = casa
+
+
 def receber(corpo):
     with banco.connection() as con:
         for entrada in corpo.get("entry", []):
@@ -2569,8 +2660,13 @@ async def webhook(request: Request):
     if not hmac.compare_digest(certo.encode(), request.headers.get("x-hub-signature-256", "").encode()):
         log.warning("Aviso com assinatura errada, recusado")
         return Response(status_code=401)
+    # o aviso veio mesmo da Meta: o endereco por onde ele chegou e o que esta na internet, e o painel usa o mesmo
+    await run_in_threadpool(lembrar_endereco, request.headers.get("x-forwarded-host") or request.headers.get("host") or "")
     await run_in_threadpool(receber, json.loads(bruto))
     return Response(status_code=200)
+
+
+painel.rotas(app, banco, PASTA)
 
 
 @app.get("/saude")
@@ -2639,6 +2735,11 @@ def teste():
                 print("GRAFICO OK")
             except Exception as e:
                 print(f"O grafico nao funcionou: {type(e).__name__} {e}. As respostas vao so com o texto. Mande print.")
+            try:
+                n = len(painel.dados(con, "Ana", datetime.now(FUSO))["lancamentos"])
+                print(f"PAINEL OK ({n} lancamentos). Situacao: {painel.modo(con)}. Escreva painel no WhatsApp.")
+            except Exception as e:
+                print(f"O painel nao funcionou: {type(e).__name__} {e}. O resto funciona. Mande print.")
             atualizar_precos(con, hoje)
             dia = dia_do_preco(con)
             if ultima_leitura["erro"] or not dia:

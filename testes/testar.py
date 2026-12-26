@@ -7,19 +7,19 @@ env = {**os.environ, "BANCO": "host=127.0.0.1 port=5544 dbname=fazenda user=bot"
        "GRAPH_URL": "http://127.0.0.1:9100/graph", "PASTA_COMPROVANTES": pasta, "COTACAO_URL": "http://127.0.0.1:9100/cccv", "CACAU_URL": "http://127.0.0.1:9100/cacau", "BOI_URL": "http://127.0.0.1:9100/boi", "RELOGIO": "0", "PASTA_MODELOS": tempfile.mkdtemp(), "PYTHONPATH": os.path.join(AQUI, "voz_falsa"), "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}
 os.environ.update(NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
 logf = open("/tmp/bot.log", "w")
+dorme = time.sleep  # mais adiante o teste troca o time.sleep do bot, que e o mesmo
 def sobe():
     p = subprocess.Popen([sys.executable, "-m", "uvicorn", "app:app", "--port", "8100", "--no-access-log"], cwd=os.path.join(AQUI, "..", "bot"), env=env, stdout=logf, stderr=logf)
     for _ in range(60):
         try:
             if httpx.get("http://127.0.0.1:8100/saude").text == "ok": return p
-        except httpx.HTTPError: time.sleep(.25)
-    raise SystemExit(open("/tmp/bot.log").read())
+        except httpx.HTTPError: dorme(.25)
+    p.kill(); raise SystemExit(open("/tmp/bot.log").read())
 f = subprocess.Popen([sys.executable, "-m", "uvicorn", "falsos:app", "--port", "9100", "--no-access-log"], cwd=AQUI, stdout=logf, stderr=logf)
 time.sleep(1.5); b = sobe()
 db = psycopg.connect("host=127.0.0.1 port=5544 dbname=fazenda user=postgres", row_factory=dict_row, autocommit=True)
 q = lambda s, *a: db.execute(s, a).fetchall()
 ANA, JOAO = "5527999990001", "5527911112222"
-dorme = time.sleep  # mais adiante o teste troca o time.sleep do bot, que e o mesmo
 seq = 0; hoje = time.strftime("%Y-%m-%d"); erros = []
 def ctl(**k): return httpx.post("http://127.0.0.1:9100/controle", json=k).json()
 def manda(de, tipo, corpo, wid=None, ctx=None, assina="segredo", espera=True, num="149"):
@@ -27,7 +27,7 @@ def manda(de, tipo, corpo, wid=None, ctx=None, assina="segredo", espera=True, nu
     msg = {"from": de, "id": wid, "timestamp": str(int(time.time())), "type": tipo, tipo: corpo}
     if ctx: msg["context"] = {"id": ctx}
     raw = json.dumps({"object": "whatsapp_business_account", "entry": [{"id": "1", "changes": [{"field": "messages", "value": {"metadata": {"phone_number_id": num}, "messages": [msg]}}]}]}).encode()
-    r = httpx.post("http://127.0.0.1:8100/webhook", content=raw, headers={"x-hub-signature-256": "sha256=" + hmac.new(assina.encode(), raw, hashlib.sha256).hexdigest()})
+    r = httpx.post("http://127.0.0.1:8100/webhook", content=raw, headers={"x-forwarded-host": "PC-Teste.exemplo.ts.net", "x-hub-signature-256": "sha256=" + hmac.new(assina.encode(), raw, hashlib.sha256).hexdigest()})
     if espera:
         for _ in range(200):
             if not q("SELECT 1 FROM bot_mensagens WHERE estado IN ('novo','processando')"): break
@@ -244,7 +244,7 @@ try:
     site(d11=a); falou(ANA, quando(11, 8)); falou(JOAO, quando(11, 17, 5)); falou(MARIA, quando(10, 9))
     ok("antes da hora ninguem recebe", passa(quando(11, 17, 0)) == [] and passa(quando(11, 17, 29)) == [])
     ok("na hora, so quem falou em 24 horas", passa(quando(11, 17, 30)) == sorted([ANA, JOAO])); e = ultimas()[0]
-    ok("aviso com botao e como parar", botao(e, 0) == {"id": "cafe:1", "title": "Quero amanhã"} and "parar preços" in e["interactive"]["footer"]["text"] and "saca de 60 kg (hoje)" in corpo(e))
+    ok("aviso conta da ajuda", "Esqueceu algum comando? Escreva */ajuda*" in corpo(e)); ok("aviso com botao e como parar", botao(e, 0) == {"id": "cafe:1", "title": "Quero amanhã"} and "parar preços" in e["interactive"]["footer"]["text"] and "saca de 60 kg (hoje)" in corpo(e))
     falou(MARIA, quando(11, 17, 40)); ok("nao manda duas vezes, nem para quem chega depois", passa(quando(11, 17, 31)) == [] and passa(quando(11, 18, 0)) == [])
     # terca: Ana tocou 20 segundos depois de receber; o preco ja saiu
     falou(ANA, quando(11, 17, 30, 20)); site(d11=a, d12=b2)
@@ -285,7 +285,7 @@ try:
     falou(ANA, quando(17, 20)); ok("PC desligado na hora: mais de 4 horas depois, nao manda", passa(quando(17, 21, 31)) == [])
     texto("voltar café", de=MARIA); ok("voltar cafe", "todo dia, às 17h30" in corpo(ultimas()[0]) and q("SELECT recebe_cafe FROM pessoas WHERE nome='Maria'")[0]["recebe_cafe"])
     texto("/cafe 11:00"); c = corpo(ultimas()[0]); print(c, "\n"); ok("muda a hora", "todo dia às 11h" in c and q("SELECT 1 FROM bot_log WHERE acao='mudou a hora do café' AND detalhe='11:00'"))
-    texto("/cafe 25:00"); ok("hora errada nao muda", "Escreva a hora" in corpo(ultimas()[0]) and q("SELECT valor FROM bot_config")[0]["valor"] == "11:00")
+    texto("/cafe 25:00"); ok("hora errada nao muda", "Escreva a hora" in corpo(ultimas()[0]) and q("SELECT valor FROM bot_config WHERE chave='cafe_hora'")[0]["valor"] == "11:00")
     falou(ANA, quando(20, 8)); site(d18=c2, d20=a); ctl(graph=400); passa(quando(20, 11, 0)); ctl(graph=0); ok("Meta recusou: nao insiste no mesmo dia", passa(quando(20, 11, 1)) == [])
     # semana inteira as 11h: Ana toca no botao 15 segundos depois de receber, todo dia
     q("UPDATE bot_mensagens SET conteudo = conteudo || '{\"timestamp\":\"1000\"}' RETURNING 1")
@@ -298,7 +298,7 @@ try:
             t += timedelta(seconds=20)
         if d in (25, 26, 28, 29): q("INSERT INTO cotacao_cafe (dia,conilon) VALUES (%s,%s) RETURNING 1", date(2027, 1, d), 800 + d)  # sai a tarde
     print(foi); ok("nove dias seguidos: um aviso por dia, sempre com o ultimo preco", [(d, p) for d, _, p in foi] == [(23, "22/01"), (24, "22/01"), (25, "22/01"), (26, "25/01"), (27, "26/01"), (28, "26/01"), (29, "28/01"), (30, "29/01"), (31, "29/01")] and all("10:45" <= h <= "11:00" for _, h, _ in foi), foi)
-    ctl(ia=[], intencao="conversa"); texto("/cafe 6:00", de=JOAO); ok("so quem administra muda a hora", q("SELECT valor FROM bot_config")[0]["valor"] == "11:00")
+    ctl(ia=[], intencao="conversa"); texto("/cafe 6:00", de=JOAO); ok("so quem administra muda a hora", q("SELECT valor FROM bot_config WHERE chave='cafe_hora'")[0]["valor"] == "11:00")
     ctl(cccv={"bruto": "<html>novo site</html>"}); A.ultima_leitura["quando"] = 0
     with A.banco.connection() as con: A.atualizar_precos(con, date(2027, 1, 20)); n = q("SELECT count(*) n FROM cotacao_cafe")[0]["n"]
     ok("site mudou: guarda o erro e nao perde o que tinha", "mudou" in A.ultima_leitura["erro"] and n >= 8)
@@ -399,6 +399,7 @@ try:
     ok("livre: conserta a consulta que nao rodou", "▫️ Agro Vale: *10*" in r and "coluna_errada" in ctl()["pedidos"][-1]["messages"][0]["content"][-1]["text"] and ultimas()[0]["type"] == "image", r)
     r = livre(*[dict(sql="SELECT 1, 2", colunas=[dict(nome="x", formato="texto")])] * 2); ok("livre: duas erradas, desiste", "Não consegui montar essa conta" in r)
     r = livre(dict(possivel=False, sql="")); ok("livre: sem resposta nos dados", "não consigo responder" in r); r = livre(dict(sql="SELECT sum(valor) FROM lancamentos WHERE data < DATE '1990-01-01'", colunas=[dict(nome="Total", formato="dinheiro")])); ok("livre: vazio", "Não achei nada" in r)
+    r = livre(dict(titulo="Mês mais caro", sql="SELECT DATE '2026-01-01', 0, 0.00", colunas=[dict(nome="Mês", formato="mes"), dict(nome="Total", formato="dinheiro"), dict(nome="Média", formato="dinheiro")])); ok("livre: so zeros e o mesmo que nada", "Não achei nada" in r and "Janeiro" not in r)
     q("INSERT INTO cotacao_cafe (dia, conilon, arabica_dura) SELECT d::date, 800 + 20 * sin(extract(doy FROM d) / 6), 1500 + 40 * sin(extract(doy FROM d) / 9) FROM generate_series('2025-02-01'::date, '2025-04-30', '1 day') d WHERE extract(isodow FROM d) < 6 ON CONFLICT DO NOTHING RETURNING 1")
     r = livre(dict(titulo="Preço do café de fevereiro a abril", sql="SELECT dia, max(preco) FILTER (WHERE produto='Conilon'), max(preco) FILTER (WHERE produto='Arábica') FROM precos WHERE dia BETWEEN DATE '2025-02-01' AND DATE '2025-04-30' GROUP BY 1 ORDER BY 1",
                    colunas=[dict(nome="Dia", formato="data"), dict(nome="Conilon", formato="dinheiro"), dict(nome="Arábica", formato="dinheiro")], grafico="linha")); ok("livre: linha de precos com os extremos", all(x in r for x in ("*Conilon*", "Último: *R$", "Maior: *R$", "Menor: *R$", "(30/04/2025)")) and ultimas()[0]["type"] == "image", r); q("DELETE FROM cotacao_cafe WHERE dia < '2025-05-01' RETURNING 1")
@@ -421,6 +422,48 @@ try:
     t0 = time.time(); x = barra("SELECT count(*) FROM generate_series(1, 100000000000)"); ok("livre tem tempo contado", x == "QueryCanceled" and time.time() - t0 < 12, x); bt.close()
     ok("livre: sem perder o % da busca", len(A.LIVRE_PROIBIDO.findall("sem_acento(loja) LIKE '%pg%'")) == 0)
     q("UPDATE bot_mensagens SET recebida_em = now() - interval '2 days' RETURNING 1")
+    # o painel: retrato das contas, por link
+    PN, TS = "http://127.0.0.1:8100/painel", {"tailscale-user-login": "ana@exemplo.com"}
+    def abre(c="/", ts=True, chave=None, m="GET", **h): return httpx.request(m, PN + c, headers={**(TS if ts else {}), **({"authorization": "Bearer " + chave} if chave else {}), **h})
+    def link(t="painel", de=ANA): texto(t, de=de); r = corpo(ultimas()[0]); m = re.search(r"https://pc-teste\.exemplo\.ts\.net/painel/#([\w-]{43})\n", r); return (m and m[1]), r
+    K, r = link(); print(r, "\n"); ok("painel: manda o link", K and "não vence" in r and "Tailscale" in r and "/painel ajustes" in r, r)
+    ok("painel: outros jeitos de pedir", all(link(x)[0] for x in ("/painel", "me manda o painel", "Abrir o dashboard", "quero ver o painel da fazenda"))); ctl(ia=[], intencao="conversa"); ok("painel solar nao e o painel", link("paguei 900 no painel solar")[0] is None)
+    fora = httpx.get("http://127.0.0.1:8100/nao-existe"); igual = lambda r: (r.status_code, r.content) == (fora.status_code, fora.content) and {k for k in r.headers} == {k for k in fora.headers}
+    ok("painel: quem esta fora do Tailscale nem sabe que existe", all(igual(abre(c, ts=False, chave=K)) for c in ("", "/", "/retrato.json", "/foto/1", "/fonte.woff2", "/icone.png", "/x")) and igual(abre("/", ts=False, m="POST")) and igual(abre("/", ts=False, m="PUT")))
+    ok("painel: cabecalho do Tailscale vindo pelo Funnel nao vale", igual(abre("/", **{"tailscale-funnel-request": "?1"})) and igual(abre("/retrato.json", chave=K, **{"tailscale-funnel-request": "?1"})))
+    r = abre(); csp = r.headers.get("content-security-policy", ""); ok("painel: a pagina abre, sem nenhum dado", r.status_code == 200 and "<title>Painel da fazenda" in r.text and "R$ 400" not in r.text and "Ana" not in r.text)
+    ok("painel: cabecalhos de seguranca", "default-src 'none'" in csp and "script-src 'sha256-" in csp and "'unsafe-inline'" not in csp.split("script-src")[1].split(";")[0] and "frame-ancestors 'none'" in csp and r.headers["cache-control"] == "no-store" and r.headers["referrer-policy"] == "no-referrer" and "noindex" in r.headers["x-robots-tag"])
+    ok("painel: sem a chave certa, nada", [abre("/retrato.json", chave=c).status_code for c in (None, "", "x", K[:-1], K[:-1] + ("a" if K[-1] != "a" else "b"), "' OR 1=1 --", "a" * 43, "a" * 9000)] == [403] * 8)
+    r = abre("/retrato.json", chave=K); d = r.json(); ok("painel: o retrato", r.status_code == 200 and d["nome"] == "Ana" and len(d["lancamentos"]) == q("SELECT count(*) n FROM vw_lancamentos")[0]["n"] and d["compras"] and d["vendas"] and d["precos"] and r.headers["cache-control"] == "no-store", {k: len(v) for k, v in d.items()})
+    ok("painel: sem telefone e sem registro", "5527" not in r.text and "5511" not in r.text and "perguntou" not in r.text and "log" not in d)
+    n0 = len(d["lancamentos"]); lanca("2025-09-09", 12.34, "Frete", d="Depois do retrato"); K2 = link()[0]; d2 = abre("/retrato.json", chave=K2).json()
+    ok("painel: o link antigo continua igual, o novo ja mostra", abre("/retrato.json", chave=K).json() == d and len(d2["lancamentos"]) == n0 + 1 and any(x.get("t") == "Depois do retrato" for x in d2["lancamentos"]))
+    ok("painel: o banco nao guarda o link", K not in str(q("SELECT id, pessoa_id, link_resumo, criado_em FROM painel_retratos")) and K not in str(q("SELECT * FROM bot_log")) and K not in open("/tmp/bot.log").read())
+    ft = q("SELECT id, comprovante_path FROM vw_lancamentos WHERE comprovante_path IS NOT NULL ORDER BY id LIMIT 1")[0]; r = abre(f"/foto/{ft['id']}", chave=K)
+    ok("painel: foto do comprovante", r.status_code == 200 and r.headers["content-type"] == "image/jpeg" and r.content[:2] == b"\xff\xd8" and any(x["i"] == ft["id"] and x["f"] == "foto" for x in d["lancamentos"]), r.status_code)
+    novo = next(x["i"] for x in d2["lancamentos"] if x.get("t") == "Depois do retrato"); q("UPDATE lancamentos SET comprovante_path='../../etc/passwd' WHERE id=%s RETURNING 1", novo); K3 = link()[0]
+    ok("painel: foto so com a chave, e so do que esta no retrato", [abre(f"/foto/{i}", chave=c).status_code for i, c in ((ft["id"], None), (ft["id"], "a" * 43), (novo, K), (999999, K), (novo, K3), (-1, K))] == [404] * 6 and abre("/foto/../../etc/passwd", chave=K).status_code == 404)
+    q("UPDATE lancamentos SET status='cancelado', comprovante_path=NULL WHERE id=%s RETURNING 1", novo)
+    k, r = link(de=JOAO); ok("painel: quem nao foi liberado nao recebe", k is None and "🔒" in r); texto("/consulta João"); KJ, r = link("/painel", de=JOAO); ok("painel: liberado recebe, sem os ajustes", KJ and "ajustes" not in r and abre("/retrato.json", chave=KJ).json()["nome"] == "João", r)
+    texto("/consulta João"); ok("painel: tirou a permissao, o link dele para", abre("/retrato.json", chave=KJ).status_code == 403 and abre("/retrato.json", chave=K).status_code == 200)
+    texto("/painel ajustes"); r = corpo(ultimas()[0]); print(r, "\n"); ok("painel: ajustes", "só pelo Tailscale" in r and "Ana: " in r)
+    texto("/painel internet"); r = corpo(ultimas()[0]); ok("painel: abrir para a internet avisa", "quem tiver um deles vê as contas" in r and abre("/", ts=False).status_code == 200 and abre("/retrato.json", ts=False).status_code == 403 and abre("/retrato.json", ts=False, chave=K).status_code == 200 and "não encaminhe" in link()[1], r)
+    texto("/painel ligar"); ok("painel: fechar de novo", igual(abre("/", ts=False)) and igual(abre("/retrato.json", ts=False, chave=K)) and abre("/retrato.json", chave=K).status_code == 200)
+    b.kill(); b.wait(); b = sobe(); ok("painel: lembra depois de reiniciar", igual(abre("/", ts=False)) and abre("/retrato.json", chave=K).json() == d)
+    texto("/painel desligar"); ok("painel: desligado", igual(abre()) and igual(abre("/retrato.json", chave=K)) and link()[0] is None and "desligado" in corpo(ultimas()[0])); texto("/painel ligar")
+    texto("/painel cancelar"); r = corpo(ultimas()[0]); ok("painel: cancelar os links", "Cancelei" in r and abre("/retrato.json", chave=K).status_code == 403 and abre(f"/foto/{ft['id']}", chave=K).status_code == 404 and abre("/retrato.json", chave=link()[0]).status_code == 200, r)
+    for u in ("leitura", "bot"):
+        c = psycopg.connect(f"host=127.0.0.1 port=5544 dbname=fazenda user={u}", autocommit=True)
+        for sql in (["SELECT * FROM painel_retratos"] if u == "leitura" else ["DELETE FROM painel_retratos", "UPDATE painel_retratos SET dados='x'"]):
+            try: c.execute(sql); ok(f"painel: {u} nao pode {sql[:30]}", False)
+            except psycopg.errors.InsufficientPrivilege: ok(f"painel: {u} nao pode {sql[:30]}", True)
+    ok("endereco so muda por aviso assinado", httpx.post("http://127.0.0.1:8100/webhook", content=b"{}", headers={"x-forwarded-host": "malvado.com", "x-hub-signature-256": "sha256=0"}).status_code == 401 and q("SELECT valor FROM bot_config WHERE chave='endereco'")[0]["valor"] == "pc-teste.exemplo.ts.net")
+    q("UPDATE bot_mensagens SET recebida_em = now() - interval '2 days' RETURNING 1")
+    # ajuda
+    texto("/ajuda"); r = corpo(ultimas()[0]); print(r, "\n"); cmds = set(re.findall(r'cmd (?:==|in) \(?((?:"/[^"]+"(?:, )?)+)', open(os.path.join(AQUI, "..", "bot", "app.py")).read()))
+    ok("ajuda: quem administra ve todos os comandos", len(r) < 3900 and all(any(c in r for c in re.findall(r'"(/[^"]+)"', g)) for g in cmds) and len(cmds) >= 8 and "painel" in r and "*preço*" in r and "*apagar*" in r and "quantos sacos" in r, (len(r), cmds))
+    n = len(ctl()["pedidos"]); texto("/Ajuda", de=JOAO); r = corpo(ultimas()[0]); ok("ajuda: os outros veem so o que podem usar", "*preço*" in r and "vendi 10 sacas" in r and not any(x in r for x in ("/log", "/pessoas", "/consulta", "painel", "quanto gastei")) and len(ctl()["pedidos"]) == n, r)
+    ok("ajuda: outros jeitos de pedir", all((texto(x), "Tudo que você pode fazer" in corpo(ultimas()[0]))[1] for x in ("ajuda", "Comandos", "menu", "/opções", "/comando-que-nao-existe"))); texto("oi"); ok("oi: aponta para a ajuda", "*/ajuda*" in corpo(ultimas()[0]))
     # compra parcelada
     q("UPDATE bot_mensagens SET recebida_em = now() - interval '2 days' RETURNING 1")  # senao passa do limite de mensagens por dia
     q("UPDATE bot_rascunhos SET atualizado_em = now() - interval '3 days' WHERE estado IN ('aguardando','corrigindo') RETURNING 1")

@@ -314,6 +314,18 @@ GRANT USAGE ON SCHEMA consulta TO pergunta, bot;
 GRANT SELECT ON ALL TABLES IN SCHEMA consulta TO pergunta, bot;
 GRANT pergunta TO bot;   -- o bot troca para este usuario antes de rodar a consulta
 
+-- Retratos do painel: as contas do momento em que a pessoa escreveu "painel". Nao mudam e nao vencem, mas podem ser cancelados.
+-- link_resumo nao e o link: quem ler esta tabela (ou a copia de seguranca) nao consegue abrir o painel com ele
+CREATE TABLE IF NOT EXISTS painel_retratos (
+    id            bigserial PRIMARY KEY,
+    pessoa_id     int NOT NULL REFERENCES pessoas(id),
+    link_resumo   text NOT NULL UNIQUE,
+    dados         bytea NOT NULL,                          -- JSON comprimido
+    criado_em     timestamptz NOT NULL DEFAULT now(),
+    cancelado_em  timestamptz
+);
+REVOKE ALL ON painel_retratos FROM PUBLIC, leitura;
+
 -- O bot le e insere, mas nao apaga nada
 GRANT USAGE ON SCHEMA public TO bot;
 GRANT SELECT ON pessoas, categorias, safras, atividades, contas, lancamentos, vendas_cafe, vendas_outras TO bot;
@@ -329,6 +341,8 @@ GRANT UPDATE (nome, ativo) ON meeiros TO bot;
 GRANT UPDATE (status) ON meeiro_cacau TO bot;
 GRANT SELECT, INSERT, UPDATE ON cotacao_cafe, cotacao_outras, bot_config TO bot;
 GRANT SELECT, INSERT ON cotacao_envios, cotacao_rodadas TO bot;
+GRANT SELECT, INSERT ON painel_retratos TO bot;
+GRANT UPDATE (cancelado_em) ON painel_retratos TO bot;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO bot;
 
 -- quem administra: nome e numero vem do .env (ADMIN_NOME e ADMIN_NUMERO), nunca daqui
