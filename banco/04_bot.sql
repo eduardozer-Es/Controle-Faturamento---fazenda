@@ -257,6 +257,63 @@ SELECT m.id, m.nome, k.colheu, k.parte_kg, k.levou, k.devolveu, k.parte_kg - k.l
  WHERE m.ativo;
 GRANT SELECT ON vw_a_vencer, vw_meeiro, vw_lancamentos, vw_resultado_safra TO leitura;
 
+-- O que foi comprado em cada lancamento: quantos sacos, litros, diarias. So entra quando a mensagem ou a nota diz a quantidade
+CREATE TABLE IF NOT EXISTS compras (
+    id             bigserial PRIMARY KEY,
+    lancamento_id  bigint NOT NULL REFERENCES lancamentos(id),   -- em compra parcelada, a primeira parcela
+    produto        text NOT NULL,
+    quantidade     numeric(12,2) NOT NULL CHECK (quantidade > 0),
+    unidade        text NOT NULL,
+    valor          numeric(12,2) CHECK (valor > 0)               -- quanto deu este produto; vazio se a nota nao diz
+);
+CREATE INDEX IF NOT EXISTS ix_compras_lanc ON compras (lancamento_id);
+
+-- Perguntas livres: a IA escreve a consulta, e ela roda como "pergunta", que so enxerga as visoes daqui.
+-- Fora do alcance: o registro de quem fez o que, os numeros de telefone, as mensagens e qualquer gravacao.
+DO $$ BEGIN CREATE ROLE pergunta NOLOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+CREATE SCHEMA IF NOT EXISTS consulta;
+CREATE OR REPLACE FUNCTION consulta.sem_acento(t text) RETURNS text LANGUAGE sql IMMUTABLE AS
+$$ SELECT translate(lower(t), 'áàâãäéêëíïóôõöúüç', 'aaaaaeeeiioooouuc') $$;
+CREATE OR REPLACE VIEW consulta.lancamentos AS
+SELECT id, data, mes, safra, grupo, categoria, atividade, valor, descricao, contraparte AS loja, forma_pagamento,
+       beneficiario AS retirada_de, lancado_por, parcela, parcelas, data_compra
+  FROM public.vw_lancamentos;
+CREATE OR REPLACE VIEW consulta.a_vencer AS
+SELECT id, data, grupo, categoria, atividade, valor, descricao, contraparte AS loja, forma_pagamento, parcela, parcelas, data_compra
+  FROM public.vw_a_vencer;
+CREATE OR REPLACE VIEW consulta.compras AS
+SELECT k.lancamento_id, coalesce(l.data_compra, l.data) AS data, k.produto, k.quantidade, k.unidade, k.valor,
+       round(k.valor / k.quantidade, 2) AS preco_unitario, c.grupo, c.nome AS categoria, a.nome AS atividade,
+       l.contraparte AS loja, l.descricao, l.forma_pagamento, p.nome AS lancado_por
+  FROM public.compras k
+  JOIN public.lancamentos l ON l.id = k.lancamento_id
+  JOIN public.categorias c ON c.id = l.categoria_id
+  JOIN public.pessoas p ON p.id = l.lancado_por_id
+  LEFT JOIN public.atividades a ON a.id = l.atividade_id
+ WHERE l.status = 'confirmado' AND coalesce(l.data_compra, l.data) <= public.fn_hoje();
+CREATE OR REPLACE VIEW consulta.vendas AS
+SELECT x.lancamento_id, coalesce(l.data_compra, l.data) AS data, a.nome AS atividade, x.produto, x.quantidade, x.unidade,
+       round(CASE WHEN l.parcelas > 1 THEN x.quantidade * x.preco ELSE l.valor END, 2) AS valor, x.preco AS preco_unitario,
+       coalesce(x.comprador, l.contraparte) AS comprador
+  FROM (SELECT lancamento_id, coalesce(nullif(initcap(trim(tipo_cafe)), ''), 'Café') AS produto, sacas AS quantidade,
+               'saca' AS unidade, preco_saca AS preco, comprador FROM public.vendas_cafe
+        UNION ALL
+        SELECT v.lancamento_id, a.nome, v.quantidade, v.unidade, v.preco_unitario, v.comprador
+          FROM public.vendas_outras v JOIN public.lancamentos l ON l.id = v.lancamento_id
+          LEFT JOIN public.atividades a ON a.id = l.atividade_id) x
+  JOIN public.lancamentos l ON l.id = x.lancamento_id
+  LEFT JOIN public.atividades a ON a.id = l.atividade_id
+ WHERE l.status = 'confirmado' AND coalesce(l.data_compra, l.data) <= public.fn_hoje();
+CREATE OR REPLACE VIEW consulta.meeiro AS
+SELECT k.data, m.nome AS meeiro, k.acao, k.kg, k.parte, k.valor
+  FROM public.meeiro_cacau k JOIN public.meeiros m ON m.id = k.meeiro_id WHERE k.status = 'confirmado';
+CREATE OR REPLACE VIEW consulta.precos AS
+SELECT dia, tipo AS produto, 'saca' AS unidade, preco FROM public.vw_cotacao_cafe
+UNION ALL SELECT dia, nome, unidade, preco FROM public.vw_cotacao_outras WHERE produto <> 'vaca';
+GRANT USAGE ON SCHEMA consulta TO pergunta, bot;
+GRANT SELECT ON ALL TABLES IN SCHEMA consulta TO pergunta, bot;
+GRANT pergunta TO bot;   -- o bot troca para este usuario antes de rodar a consulta
+
 -- O bot le e insere, mas nao apaga nada
 GRANT USAGE ON SCHEMA public TO bot;
 GRANT SELECT ON pessoas, categorias, safras, atividades, contas, lancamentos, vendas_cafe, vendas_outras TO bot;
@@ -267,7 +324,7 @@ GRANT UPDATE (whatsapp, ativo, recebe_cafe, pode_consultar) ON pessoas TO bot;
 GRANT SELECT, INSERT, UPDATE ON bot_mensagens, bot_rascunhos TO bot;
 GRANT SELECT, INSERT ON bot_log TO bot;
 GRANT SELECT ON sistema_estado, vw_cotacao_cafe, vw_cotacao_outras, vw_lancamentos, vw_a_vencer, vw_meeiro TO bot;
-GRANT SELECT, INSERT ON meeiros, meeiro_cacau TO bot;
+GRANT SELECT, INSERT ON meeiros, meeiro_cacau, compras TO bot;
 GRANT UPDATE (nome, ativo) ON meeiros TO bot;
 GRANT UPDATE (status) ON meeiro_cacau TO bot;
 GRANT SELECT, INSERT, UPDATE ON cotacao_cafe, cotacao_outras, bot_config TO bot;

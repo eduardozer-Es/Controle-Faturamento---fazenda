@@ -19,6 +19,7 @@ time.sleep(1.5); b = sobe()
 db = psycopg.connect("host=127.0.0.1 port=5544 dbname=fazenda user=postgres", row_factory=dict_row, autocommit=True)
 q = lambda s, *a: db.execute(s, a).fetchall()
 ANA, JOAO = "5527999990001", "5527911112222"
+dorme = time.sleep  # mais adiante o teste troca o time.sleep do bot, que e o mesmo
 seq = 0; hoje = time.strftime("%Y-%m-%d"); erros = []
 def ctl(**k): return httpx.post("http://127.0.0.1:9100/controle", json=k).json()
 def manda(de, tipo, corpo, wid=None, ctx=None, assina="segredo", espera=True, num="149"):
@@ -30,11 +31,11 @@ def manda(de, tipo, corpo, wid=None, ctx=None, assina="segredo", espera=True, nu
     if espera:
         for _ in range(200):
             if not q("SELECT 1 FROM bot_mensagens WHERE estado IN ('novo','processando')"): break
-            time.sleep(.05)
+            dorme(.05)
     return r.status_code
 texto = lambda t, de=ANA, **k: manda(de, "text", {"body": t}, **k)
 def ultimas(n=1): return ctl()["enviadas"][-n:]
-def corpo(e): return e.get("text", {}).get("body") or e.get("interactive", {}).get("body", {}).get("text") or e.get("reaction", {}).get("emoji")
+def corpo(e): return e.get("text", {}).get("body") or e.get("image", {}).get("caption") or e.get("interactive", {}).get("body", {}).get("text") or e.get("reaction", {}).get("emoji")
 sem = lambda x: re.sub(r"^[^\w]+ ", "", x)  # tira o emoji da frente do botao
 def botao(e, i): b = e["interactive"]["action"]["buttons"][i]["reply"]; return {**b, "title": sem(b["title"])}
 def toca(e, i, de=ANA): b = botao(e, i); return manda(de, "interactive", {"type": "button_reply", "button_reply": b})
@@ -203,7 +204,7 @@ try:
         try: LI(h, date(2027, 5, 5)); ok("pagina mudada da erro: " + nome, False)
         except ValueError: ok("pagina mudada da erro: " + nome, True)
     ok("reconhece quem pede o preco", all(map(A.pediu_cafe, ("café", "Café?", "CAFE", "cotação", "cotação do café", "quanto tá o café hoje?", "Qual o preço do conilon", "como está o arábica", "preço do café hoje", "cacau", "Boi", "preço", "quanto tá o cacau?", "cotação do boi", "quanto está a arroba do boi hoje"))))
-    errados = [t for t in ("vendi 10 sacas de café a 900", "paguei o café hoje", "comprei café hoje", "adubo do café", "quanto gastei com café", "pago café", "café 50", "recebi do café hoje", "quanto recebi de café", "como está o meeiro do cacau", "colhi cacau hoje", "quanto o meeiro deve de cacau") if A.pediu_cafe(t)]
+    errados = [t for t in ("vendi 10 sacas de café a 900", "paguei o café hoje", "comprei café hoje", "adubo do café", "quanto gastei com café", "pago café", "café 50", "recebi do café hoje", "quanto recebi de café", "como está o meeiro do cacau", "colhi cacau hoje", "quanto o meeiro deve de cacau", "gráfico do preço do café", "preço médio do cacau", "preço do café no mês passado", "histórico do preço do boi") if A.pediu_cafe(t)]
     ok("nao confunde com lancamento", not errados, errados)
 
     # conversa
@@ -354,6 +355,72 @@ try:
        and P("mes_passado", D(2027, 3, 31)) == (D(2027, 2, 1), D(2027, 2, 28), "fevereiro") and P("semana_passada", D(2027, 1, 3))[:2] == (D(2026, 12, 21), D(2026, 12, 27))
        and P("esta_semana", D(2026, 12, 21))[:2] == (D(2026, 12, 21), D(2026, 12, 27)) and P("ano_passado", D(2026, 12, 26))[2] == "2025" and P("safra_atual", D(2026, 12, 26))[2] == "safra 2026/27"
        and P("datas", D(2026, 12, 26), de="2026-11-01", ate="2026-11-30")[2] == "novembro" and P("datas", D(2026, 12, 26), de="lixo")[2] == "desde o começo")
+    # quantidade comprada, comparacao, pergunta livre e graficos
+    q("UPDATE bot_mensagens SET recebida_em = now() - interval '2 days' RETURNING 1")
+    q("UPDATE bot_rascunhos SET atualizado_em = now() - interval '3 days' WHERE estado IN ('aguardando','corrigindo') RETURNING 1")
+    def compra(itens, valor, dia="2025-06-10", cat="Adubo / fertilizante", loja="Agro Vale", salva=True, **k):
+        ctl(ia=[dict(descricao="Compra", valor=valor, data=dia, categoria=cat, contraparte=loja, itens=[dict(produto=n, quantidade=u, unidade=un, valor=v) for n, u, un, v in itens], **k)])
+        texto("comprei"); r = ultimas()[0]; print(corpo(r), "\n")
+        if salva: toca(r, 0)
+        return corpo(r)
+    r = compra([("adubo 20-05-20", 10, "saco", 0)], 1850); k = q("SELECT * FROM consulta.compras")
+    ok("compra: mostra e guarda a quantidade", "📦 10 sacos de Adubo 20-05-20, R$ 185,00 por saco" in r and len(k) == 1 and (k[0]["quantidade"], k[0]["unidade"], k[0]["valor"], k[0]["preco_unitario"], k[0]["loja"]) == (10, "saco", 1850, 185, "Agro Vale"), k)
+    r = compra([("Adubo 20-05-20", 5, "saco", 1000), ("Ureia", 4, "saco", 600), ("Filtro de óleo", 1, "unidade", 45)], 1645, "2025-07-10", loja="Cooperativa Agrícola"); ok("nota com varios produtos", "📦 4 sacos de Ureia" in r and "📦 1 × Filtro de óleo, R$ 45,00 cada" in r and "somam" not in r)
+    r = compra([("Ureia", 4, "saco", 600), ("Calcário", 2, "tonelada", 300)], 1500, salva=False); ok("avisa quando os produtos nao fecham com o total", "Os produtos somam R$ 900,00" in r and "2 toneladas de Calcário" in r)
+    ctl(ia=[dict(descricao="Compra", valor=900, data="2025-07-12", categoria="Adubo / fertilizante", itens=[dict(produto="Ureia", quantidade=6, unidade="saco", valor=900)])]); toca(ultimas()[0], 1); texto("era só ureia, 6 sacos, 900")
+    ok("corrigir a quantidade", "Ureia" in ctl()["pedidos"][-1]["messages"][0]["content"][0]["text"] and "📦 6 sacos de Ureia, R$ 150,00 por saco" in corpo(ultimas()[0]), corpo(ultimas()[0])); toca(ultimas()[0], 0)
+    r = compra([("Ureia", 2, "saco", 100), ("Diesel", 10, "litro", 60)], 0, salva=False); ok("sem o total, soma os produtos", "R$ 160,00" in r); toca(ultimas()[0], 2)
+    r = compra([("Roçada", 3, "diária", 0)], 300, cat="Mão de obra - diárias", loja="", parcelas=2); ok("diarias, parceladas", "📦 3 diárias de Roçada, R$ 100,00 por diária" in r and q("SELECT valor, data FROM consulta.compras WHERE produto='Roçada'")[0]["valor"] == 300)
+    r = compra([("Conilon", 10, "saco", 9000)], 9000, cat="Venda de café", salva=False); ok("produtos so em compra", "📦" not in r); toca(ultimas()[0], 2)
+    r = pergunta(tipo="compras", categorias=["Adubo / fertilizante"]); e = ultimas()[0]
+    ok("quantos sacos comprei", "*Adubo 20-05-20:* 15 sacos" in r and "média de R$ 190,00 por saco · total R$ 2.850,00" in r and "🏪 Agro Vale, Cooperativa Agrícola" in r and "*Ureia:* 10 sacos" in r and "Mais 1 lançamento (R$ 1.000,00) sem a quantidade" in r and "Filtro de óleo:* 1 unidade" in r, r)
+    r = pergunta(tipo="compras", palavra="ureia"); ok("quantidade de um produto", "“ureia”" in r and "*Ureia:* 10 sacos" in r and "Adubo" not in r and "⚠️" not in r)
+    r = pergunta(tipo="compras", palavra="roçada"); ok("diarias, sem contar parcela como falta", "3 diárias" in r and "⚠️" not in r)
+    r = pergunta(tipo="compras", categorias=["Combustível"]); ok("comprou, mas sem dizer quantos", "Não achei compra com a quantidade" in r and "Tem 2 lançamentos (R$ 400,50) sem a quantidade" in r)
+    q("UPDATE lancamentos SET status='cancelado' WHERE valor=900 AND data='2025-07-12' RETURNING 1"); r = pergunta(tipo="compras", palavra="ureia"); ok("compra apagada sai da conta", "*Ureia:* 4 sacos" in r)
+    r = pergunta(tipo="comparar", categorias=["Combustível"], periodo="mes_passado", periodo2="datas", de2="2025-03-01", ate2="2025-03-31"); ok("comparar com mes vazio", "*Março de 2025: *" not in r and "Março de 2025: *R$ 400,50*" in r and "⬇️ R$ 400,50 a menos (100%)" in r, r)
+    r = pergunta(tipo="comparar", grupos=G, de="2025-04-01", ate="2025-04-30", periodo2="datas", de2="2025-03-01", ate2="2025-03-31"); ok("comparar: o mais antigo primeiro", "📅 Março de 2025 × Abril de 2025" in r and "⬆️ R$ 5.599,50 a mais (1.398%)" in r and ultimas()[0]["type"] == "text", r)
+    r = pergunta(tipo="comparar", de="2025-04-01", ate="2025-04-30", periodo2="datas", de2="2025-05-01", ate2="2025-05-31", grafico=True); ok("comparar tudo, com grafico", "💰 *Entrou*" in r and "💸 *Gastos*" in r and "👤 *Retiradas*" in r and ultimas()[0]["type"] == "image", r)
+    tipo = lambda **k: (pergunta(**k), ultimas()[0]["type"])[1]
+    ok("grafico: por mes", tipo(tipo="dividir", grupos=G, dividir_por="mes") == "image"); ok("grafico: por categoria", tipo(tipo="dividir", grupos=G, dividir_por="categoria") == "image")
+    ok("grafico: entrou e saiu por mes", tipo(tipo="dividir", dividir_por="mes") == "image"); ok("grafico: resumo do ano", tipo(tipo="resumo") == "image")
+    ok("grafico: total em varios meses", tipo(tipo="total", grupos=G) == "image"); ok("sem grafico: poucos meses", tipo(tipo="total", categorias=["Combustível"]) == "text")
+    ok("sem grafico: so duas pessoas", tipo(tipo="dividir", dividir_por="pessoa") == "text"); ok("com grafico: duas pessoas, mas pediu", tipo(tipo="dividir", dividir_por="pessoa", grafico=True) == "image")
+    ok("grafico pedido de um mes so: mostra os de antes", tipo(tipo="total", grupos=G, de="2025-04-01", ate="2025-04-30", grafico=True) == "image"); r = pergunta(tipo="lista", grafico=True); ok("grafico que nao da", "Aqui não deu gráfico" in r)
+    ok("grafico: quantidade comprada", tipo(tipo="compras", categorias=["Adubo / fertilizante"], de="2025-06-01", ate="2025-06-30", grafico=True) == "text" and tipo(tipo="compras", palavra="cooperativa", grafico=True) == "image")
+    ctl(sem_imagem=True); r = pergunta(tipo="dividir", grupos=G, dividir_por="mes"); ok("imagem recusada: vai o texto", ultimas()[0]["type"] == "text" and "Total:" in r); ctl(sem_imagem=False)
+    ig = [lanca(f"2025-08-{i + 1:02d}", 100 + i, c, loja="Loja de nome bem comprido, com o nome da rua e da cidade tambem, numero " + str(i) * 3) for i, c in enumerate(["Frete", "Benfeitorias", "Defensivos", "Energia elétrica", "Impostos / Funrural", "Mudas / plantio", "Pasto e cerca", "Vacina / veterinário", "Ração / sal mineral", "Outros custos", "Combustível", "Salários e encargos", "Beneficiamento / sacaria", "Compra de gado"])]
+    r = pergunta(tipo="dividir", grupos=G, dividir_por="loja", de="2025-08-01", ate="2025-08-31"); e = ultimas(2); ok("texto comprido: imagem sem legenda, e o texto depois", len(r) > 1024 and (e[0]["type"], e[1]["type"]) == ("image", "text") and "caption" not in e[0]["image"], len(r)); q("UPDATE lancamentos SET status='cancelado' WHERE id = ANY(%s) RETURNING 1", ig)
+    def livre(*l, t="pergunta difícil?", **k): ctl(livre=l, **k); texto(t); r = corpo(ultimas()[0]); print(r, "\n"); return r
+    r = livre(dict(titulo="Média de gastos por mês em 2025", sql="SELECT sum(valor) / 12, count(*) FROM lancamentos WHERE grupo IN ('custeio','investimento') AND data BETWEEN DATE '2025-01-01' AND DATE '2025-12-31';", colunas=[dict(nome="Média", formato="dinheiro"), dict(nome="Lançamentos", formato="quantidade")], explicacao="Somei os gastos de 2025 e dividi por 12."))
+    ok("livre: uma linha", "🔎 *Média de gastos" in r and "Média: *R$ " in r and "Como fiz a conta: Somei" in r and "medium" == ctl()["pedidos"][-1]["output_config"]["effort"], r); p = ctl()["pedidos"][-1]
+    ok("livre: a IA nao recebe valores", "pergunta difícil?" in json.dumps(p, ensure_ascii=False) and "400,50" not in json.dumps(p) and "5527" not in json.dumps(p))
+    r = livre(dict(sql="SELECT coluna_errada FROM lancamentos", colunas=[dict(nome="x", formato="texto")]), dict(titulo="Sacos por loja", sql="SELECT loja, sum(quantidade) FROM compras WHERE sem_acento(produto) LIKE '%adubo%' GROUP BY 1 ORDER BY 2 DESC -- fim", colunas=[dict(nome="Loja", formato="texto"), dict(nome="Sacos", formato="quantidade")], grafico="barras"))
+    ok("livre: conserta a consulta que nao rodou", "▫️ Agro Vale: *10*" in r and "coluna_errada" in ctl()["pedidos"][-1]["messages"][0]["content"][-1]["text"] and ultimas()[0]["type"] == "image", r)
+    r = livre(*[dict(sql="SELECT 1, 2", colunas=[dict(nome="x", formato="texto")])] * 2); ok("livre: duas erradas, desiste", "Não consegui montar essa conta" in r)
+    r = livre(dict(possivel=False, sql="")); ok("livre: sem resposta nos dados", "não consigo responder" in r); r = livre(dict(sql="SELECT sum(valor) FROM lancamentos WHERE data < DATE '1990-01-01'", colunas=[dict(nome="Total", formato="dinheiro")])); ok("livre: vazio", "Não achei nada" in r)
+    q("INSERT INTO cotacao_cafe (dia, conilon, arabica_dura) SELECT d::date, 800 + 20 * sin(extract(doy FROM d) / 6), 1500 + 40 * sin(extract(doy FROM d) / 9) FROM generate_series('2025-02-01'::date, '2025-04-30', '1 day') d WHERE extract(isodow FROM d) < 6 ON CONFLICT DO NOTHING RETURNING 1")
+    r = livre(dict(titulo="Preço do café de fevereiro a abril", sql="SELECT dia, max(preco) FILTER (WHERE produto='Conilon'), max(preco) FILTER (WHERE produto='Arábica') FROM precos WHERE dia BETWEEN DATE '2025-02-01' AND DATE '2025-04-30' GROUP BY 1 ORDER BY 1",
+                   colunas=[dict(nome="Dia", formato="data"), dict(nome="Conilon", formato="dinheiro"), dict(nome="Arábica", formato="dinheiro")], grafico="linha")); ok("livre: linha de precos com os extremos", all(x in r for x in ("*Conilon*", "Último: *R$", "Maior: *R$", "Menor: *R$", "(30/04/2025)")) and ultimas()[0]["type"] == "image", r); q("DELETE FROM cotacao_cafe WHERE dia < '2025-05-01' RETURNING 1")
+    r = livre(dict(titulo="Gastos por mês", sql="SELECT mes, sum(valor), sum(valor) * 100 / 7000 FROM lancamentos WHERE grupo='custeio' AND mes < DATE '2026-01-01' GROUP BY 1 ORDER BY 1", colunas=[dict(nome="Mês", formato="mes"), dict(nome="Gastos", formato="dinheiro"), dict(nome="Parte", formato="porcentagem")], grafico="colunas")); ok("livre: meses, com duas medidas", "▫️ *Março/25*\n      gastos R$ 400,50 · parte 5,7%" in r and ultimas()[0]["type"] == "image", r)
+    # o que a pergunta livre nao pode fazer
+    from psycopg.rows import dict_row as DR
+    bt = psycopg.connect("host=127.0.0.1 port=5544 dbname=fazenda user=bot", row_factory=DR, autocommit=True); antes = nl()
+    def barra(sql):
+        try: A.rodar_livre(bt, sql); return "RODOU"
+        except (psycopg.Error, ValueError) as e: return type(e).__name__
+    for sql in ("DELETE FROM lancamentos", "SELECT 1; DELETE FROM public.lancamentos", "SELECT * FROM public.bot_log", "SELECT * FROM bot_log", "SELECT * FROM pessoas", "SELECT * FROM bot_mensagens", "SELECT whatsapp FROM pessoas", "WITH x AS (DELETE FROM lancamentos RETURNING 1) SELECT * FROM x",
+                "SELECT set_config('role', 'bot', false)", "SELECT pg_read_file('/etc/passwd')", "SELECT 1) AS r; DROP TABLE lancamentos --", "SELECT * FROM lancamentos) AS r, (SELECT * FROM bot_config", "SELECT query_to_xml('select 1', true, true, '')", "SELECT nextval('public.bot_log_id_seq')", "UPDATE lancamentos SET valor = 1", "SELECT * FROM vw_lancamentos"):
+        x = barra(sql); ok("livre nao pode: " + sql[:60], x != "RODOU", x)
+    # mesmo sem o filtro de palavras, o banco recusa
+    guarda, A.LIVRE_PROIBIDO = A.LIVRE_PROIBIDO, re.compile("nunca-bate")
+    for sql in ("SELECT * FROM public.bot_log", "SELECT whatsapp FROM public.pessoas", "SELECT * FROM public.bot_mensagens", "SELECT * FROM public.lancamentos", "SELECT 1; DELETE FROM public.lancamentos", "SELECT nextval('public.bot_log_id_seq')", "SELECT pg_read_file('/etc/passwd')", "SELECT lo_create(99)"):
+        x = barra(sql); ok("o banco recusa sozinho: " + sql[:60], x != "RODOU", x)
+    barra("SELECT set_config('role', 'bot', false), set_config('search_path', 'x', false)"); A.LIVRE_PROIBIDO = guarda; u = bt.execute("SELECT current_user AS u, current_setting('search_path') AS s, current_setting('transaction_read_only') AS r, current_setting('statement_timeout') AS t").fetchone()
+    ok("depois da pergunta, a conexao volta ao normal", u["u"] == "bot" and "x" != u["s"] and u["r"] == "off" and u["t"] == "0" and nl() == antes, u)
+    t0 = time.time(); x = barra("SELECT count(*) FROM generate_series(1, 100000000000)"); ok("livre tem tempo contado", x == "QueryCanceled" and time.time() - t0 < 12, x); bt.close()
+    ok("livre: sem perder o % da busca", len(A.LIVRE_PROIBIDO.findall("sem_acento(loja) LIKE '%pg%'")) == 0)
+    q("UPDATE bot_mensagens SET recebida_em = now() - interval '2 days' RETURNING 1")
     # compra parcelada
     q("UPDATE bot_mensagens SET recebida_em = now() - interval '2 days' RETURNING 1")  # senao passa do limite de mensagens por dia
     q("UPDATE bot_rascunhos SET atualizado_em = now() - interval '3 days' WHERE estado IN ('aguardando','corrigindo') RETURNING 1")

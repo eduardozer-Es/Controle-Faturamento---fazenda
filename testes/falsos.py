@@ -1,24 +1,29 @@
 """IA e WhatsApp de mentira para os testes."""
-import io, json
+import io, json, os
 from fastapi import FastAPI, Request, Response
 from PIL import Image
 app = FastAPI()
-E = {"ia": [], "pedidos": [], "enviadas": [], "falhas_ia": 0, "cor": 0, "cccv": None, "graph": 0, "lidas": 0, "audio": {}, "cacau": None, "boi": None}
+E = {"ia": [], "pedidos": [], "enviadas": [], "falhas_ia": 0, "cor": 0, "cccv": None, "graph": 0, "lidas": 0, "audio": {}, "cacau": None, "boi": None, "imagens": 0, "sem_imagem": False}
 def item(**k):
     b = dict(descricao="", valor=0, data="", categoria="Outros custos", categoria_sugerida="", grupo_sugerido="nenhum",
              atividade="Geral", contraparte="", forma_pagamento="nao_informado", beneficiario="nenhum", quantidade=0,
-             unidade="nenhuma", preco_unitario=0, tipo_cafe="", duvida="",
+             unidade="nenhuma", preco_unitario=0, tipo_cafe="", duvida="", itens=[],
              parcelas=1, primeira_parcela="", meeiro_acao="nenhuma", meeiro="nao_informado", dividir_meeiro=False)
     b.update(k); return b
 def filtros(**k):
     return {**dict(tipo="total", grupos=[], categorias=[], atividade="todas", beneficiario="todos", lancado_por="todos", forma_pagamento="todas",
-                   palavra="", periodo="datas", de="2025-01-01", ate="2025-12-31", dividir_por="nada", ordem="recentes", meeiro="todos"), **k}
+                   palavra="", periodo="datas", de="2025-01-01", ate="2025-12-31", dividir_por="nada", ordem="recentes", meeiro="todos",
+                   periodo2="nenhum", de2="", ate2="", grafico=False), **k}
+def livre(**k):
+    return {**dict(possivel=True, titulo="Teste", explicacao="Somei tudo.", sql="SELECT 1", colunas=[], grafico="nenhum"), **k}
 @app.post("/controle")
 async def controle(r: Request):
     c = await r.json()
     if c.get("limpar"): E["enviadas"].clear(); E["pedidos"].clear()
     if "ia" in c: E["ia"].append({"intencao": c.get("intencao", "lancamento"), "lancamentos": [item(**i) for i in c["ia"]]})
     if "consulta" in c: E["ia"] += [{"intencao": c.get("intencao", "pergunta"), "lancamentos": []}, filtros(**c["consulta"])]
+    if "livre" in c: E["ia"] += [{"intencao": "pergunta", "lancamentos": []}, filtros(tipo="livre", grafico=c.get("pediu", False)), *[livre(**x) for x in c["livre"]]]
+    if "sem_imagem" in c: E["sem_imagem"] = c["sem_imagem"]
     if "falhas" in c: E["falhas_ia"] = c["falhas"]
     if "cor" in c: E["cor"] = c["cor"]
     for k in ("cccv", "cacau", "boi"):
@@ -41,6 +46,7 @@ async def envia(num: str, r: Request):
     c = await r.json()
     if E["graph"]: return Response(status_code=E["graph"], content='{"error":{"code":131047,"message":"fora da janela"}}')
     assert r.headers["authorization"] == "Bearer TOKEN"
+    if c["type"] == "image": assert c["image"]["id"] == f"img{E['imagens']}" and len(c["image"].get("caption", "").encode("utf-16-le")) // 2 <= 1024
     if c["type"] == "interactive":
         assert len(c["interactive"]["body"]["text"]) <= 1024 and len(c["interactive"].get("footer", {}).get("text", "")) <= 60
         a = c["interactive"]["action"]
@@ -52,6 +58,15 @@ async def envia(num: str, r: Request):
     c["wamid"] = f"wamid.saida{len(E['enviadas'])}-{id(c)}"
     E["enviadas"].append(c)
     return {"messages": [{"id": c["wamid"]}]}
+@app.post("/graph/{num}/media")
+async def sobe(num: str, r: Request):
+    if E["sem_imagem"]: return Response(status_code=400, content='{"error":{"code":131053,"message":"arquivo recusado"}}')
+    b = await r.body(); i = b.index(b"\x89PNG"); png = b[i:b.index(b"IEND", i) + 8]
+    assert r.headers["authorization"] == "Bearer TOKEN" and b'name="messaging_product"\r\n\r\nwhatsapp' in b and b'filename="grafico.png"\r\nContent-Type: image/png' in b
+    im = Image.open(io.BytesIO(png)); assert im.mode == "RGB" and im.width == 1080 and 300 < im.height < 1400 and len(png) < 1_000_000
+    E["imagens"] += 1
+    if os.getenv("GUARDA_GRAFICOS"): open(f"{os.environ['GUARDA_GRAFICOS']}/{E['imagens']:02d}.png", "wb").write(png)
+    return {"id": f"img{E['imagens']}"}
 @app.get("/graph/arquivo/{nome}")
 def arquivo(nome: str):
     if nome.startswith("voz"): return Response(json.dumps(E["audio"]), media_type="audio/ogg")
