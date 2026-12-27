@@ -346,7 +346,7 @@ addEventListener("hashchange",()=>{if(!self.AMOSTRA)location.reload()});
 (async()=>{
  if(!chave&&!self.AMOSTRA)return semNada("Painel da fazenda","Escreva <b>painel</b> para o bot no WhatsApp. Ele manda o link com as contas daquele momento.");
  try{const r=await pedir(self.AMOSTRA?"dados.json":"retrato.json");if(r.status===403)throw(await r.json()).erro;if(!r.ok)throw 0;D=await r.json()}
- catch(e){return e==="outro aparelho"?semNada("Este link é de outro aparelho","Escreva <b>painel</b> para o bot no WhatsApp e ele manda um para este."):e==="cancelado"?semNada("Este link foi cancelado","Escreva <b>painel</b> para o bot no WhatsApp e ele manda outro."):semNada("Não consegui abrir","Confira a internet e abra o link de novo. Se continuar, a fazenda pode estar sem luz ou sem internet.")}
+ catch(e){return e==="outro aparelho"?semNada("Este link não abre neste aparelho","Ele só aceita aparelho novo no primeiro dia, e até 3. Escreva <b>painel</b> para o bot no WhatsApp e ele manda outro."):e==="vencido"?semNada("Este link passou dos 30 dias","Escreva <b>painel</b> para o bot no WhatsApp e ele manda outro, com as contas de hoje."):e==="cancelado"?semNada("Este link foi cancelado","Escreva <b>painel</b> para o bot no WhatsApp e ele manda outro."):semNada("Não consegui abrir","Confira a internet e abra o link de novo. Se continuar, a fazenda pode estar sem luz ou sem internet.")}
  E.ref=hoje().slice(0,7);larg=innerWidth;pinta();olho.observe(document.body);
 })();
 }

@@ -2341,7 +2341,7 @@ def mandar_painel(con, pessoa, para):
     rede = (f"📱 Ele é só seu: fica preso aos aparelhos que abrirem no primeiro dia (até {painel.APARELHOS_MAX}). Para outro aparelho, peça outro link."
             + ("\n📶 Só abre com o *Tailscale* ligado. Sem ele, aparece \"Not Found\"." if painel.modo(con) == "tailscale" else ""))
     enviar_texto(para, f"🖥️ *Painel da fazenda*\n📅 Retrato de {agora:%d/%m/%Y} às {agora:%H:%M}\n\n{casa}#{chave}\n\n"
-                       f"📌 Este link não vence, e o que está nele não muda mais. Para ver as contas mais novas, escreva *painel* de novo.\n{rede}"
+                       f"📌 Este link vale por {painel.VALE_DIAS} dias e depois se apaga. O que está nele não muda mais. Para ver as contas mais novas, escreva *painel* de novo.\n{rede}"
                        + ("\n\n⚙️ */painel ajustes*" if pessoa["admin"] else ""))
 
 
@@ -2359,11 +2359,12 @@ def comando_painel(con, pessoa, para, resto):
             "tailscale": "📶 *Painel só pelo Tailscale.* Para o resto da internet, ele não existe, nem com o link.\nPara abrir de novo para todos os autorizados, */painel ligar*.",
             "desligado": "⚪ *Painel desligado.* Nenhum link abre. Para voltar, */painel ligar*."}[novo])
     if faz in ("cancelar", "apagar"):
-        n = con.execute("UPDATE painel_retratos SET cancelado_em=now() WHERE cancelado_em IS NULL").rowcount
+        n = sum(r["valia"] for r in con.execute("""UPDATE painel_retratos SET cancelado_em=now() WHERE cancelado_em IS NULL
+                                                   RETURNING criado_em > now() - make_interval(days => %s) AS valia""", (painel.VALE_DIAS,)))
         registrar(con, pessoa, para, "cancelou os links do painel", detalhe=str(n))
         return enviar_texto(para, f"🔒 Cancelei {n} link{'' if n == 1 else 's'} do painel. Para um novo, escreva *painel*.")
     links = con.execute("""SELECT p.nome, count(*) AS n, max(r.criado_em) AS ultimo FROM painel_retratos r JOIN pessoas p ON p.id = r.pessoa_id
-                            WHERE r.cancelado_em IS NULL GROUP BY 1 ORDER BY 1""").fetchall()
+                            WHERE r.cancelado_em IS NULL AND r.criado_em > now() - make_interval(days => %s) GROUP BY 1 ORDER BY 1""", (painel.VALE_DIAS,)).fetchall()
     corpo = ["🖥️ *Ajustes do painel*", {"internet": "🟢 Ligado, em qualquer internet", "tailscale": "📶 Ligado, só pelo Tailscale"}.get(painel.modo(con), "⚪ Desligado"), "",
              "*Links valendo*"] + ([f"👤 {li['nome']}: {li['n']}, o último de {li['ultimo'].astimezone(FUSO):%d/%m às %H:%M}" for li in links] or ["Nenhum"])
     enviar_texto(para, "\n".join(corpo + ["", "*/painel* manda o link", "*/painel ligar* abre em qualquer internet", "*/painel tailscale* abre só pelo Tailscale",
@@ -2755,12 +2756,20 @@ def comando_cafe(con, pessoa, para, resto):
 
 
 def relogio():
+    proxima_limpeza = 0
     while True:
         try:
             with banco.connection() as con:
                 aviso_cafe(con, datetime.now(FUSO))
         except Exception:
             log.exception("Erro no aviso do cafe")
+        if time.monotonic() >= proxima_limpeza:
+            proxima_limpeza = time.monotonic() + 3600
+            try:
+                with banco.connection() as con:
+                    con.execute("SELECT fn_apagar_retratos()")
+            except Exception:
+                log.exception("Erro ao apagar os retratos vencidos do painel")
         time.sleep(20)
 
 

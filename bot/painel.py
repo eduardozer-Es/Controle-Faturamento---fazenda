@@ -1,6 +1,6 @@
 """O painel da fazenda: uma pagina que mostra um retrato das contas, tirado na hora em que a pessoa escreve "painel".
 
-O retrato fica guardado, nao muda mais e nao vence: cada pedido gera outro, com outro link. Quem abre:
+O retrato fica guardado, nao muda mais e abre por 30 dias: cada pedido gera outro, com outro link. Quem abre:
   internet   (e assim que nasce) quem recebeu o link: ele so vai para numero autorizado, e fica preso aos aparelhos que
              abrirem no primeiro dia. Encaminhado para outra pessoa depois disso, nao abre
   tailscale  o mesmo, e so em aparelho que esta no Tailscale da fazenda; para o resto da internet, "Not Found"
@@ -31,7 +31,8 @@ import emprestimo
 AQUI = Path(__file__).with_name("painel_web")
 MODOS = ("internet", "tailscale", "desligado")
 COOKIE = "__Host-aparelho"    # o prefixo obriga o navegador a so aceitar com https e so deste endereco
-APARELHOS_MAX, APARELHOS_HORAS = 3, 24
+APARELHOS_MAX, APARELHOS_HORAS = 3, 24  # quantos aparelhos cada link aceita, e por quanto tempo aceita um novo
+VALE_DIAS = 30                          # depois disso o link nao abre nem no aparelho que ja abria, e a copia e apagada (fn_apagar_retratos)
 
 
 # --------------------------------------------------------------------- dados
@@ -90,10 +91,12 @@ def retrato(con, cabecalhos, aparelho):
     chave = cabecalhos.get("authorization", "").removeprefix("Bearer ")
     if not re.fullmatch(r"[\w-]{43}", chave):
         return None, "cancelado"
-    r = con.execute("""SELECT r.id, r.dados, r.aparelhos FROM painel_retratos r JOIN pessoas p ON p.id = r.pessoa_id
-                        WHERE r.link_resumo=%s AND r.cancelado_em IS NULL AND p.ativo AND (p.admin OR p.pode_consultar)""", (resumo(chave),)).fetchone()
+    r = con.execute("""SELECT r.id, r.dados, r.aparelhos, r.criado_em > now() - make_interval(days => %s) AS vale FROM painel_retratos r JOIN pessoas p ON p.id = r.pessoa_id
+                        WHERE r.link_resumo=%s AND r.cancelado_em IS NULL AND p.ativo AND (p.admin OR p.pode_consultar)""", (VALE_DIAS, resumo(chave))).fetchone()
     if not r:
         return None, "cancelado"
+    if not r["vale"]:
+        return None, "vencido"
     deste = resumo("aparelho:" + aparelho)
     if deste not in r["aparelhos"] and not con.execute(
             """UPDATE painel_retratos SET aparelhos = aparelhos || %s::text

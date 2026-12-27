@@ -347,7 +347,7 @@ GRANT USAGE ON SCHEMA consulta TO pergunta, bot;
 GRANT SELECT ON ALL TABLES IN SCHEMA consulta TO pergunta, bot;
 GRANT pergunta TO bot;   -- o bot troca para este usuario antes de rodar a consulta
 
--- Retratos do painel: as contas do momento em que a pessoa escreveu "painel". Nao mudam e nao vencem, mas podem ser cancelados.
+-- Retratos do painel: as contas do momento em que a pessoa escreveu "painel". Nao mudam, abrem por 30 dias e podem ser cancelados.
 -- link_resumo nao e o link: quem ler esta tabela (ou a copia de seguranca) nao consegue abrir o painel com ele
 CREATE TABLE IF NOT EXISTS painel_retratos (
     id            bigserial PRIMARY KEY,
@@ -360,6 +360,11 @@ CREATE TABLE IF NOT EXISTS painel_retratos (
 -- cada link abre em ate 3 aparelhos, que so podem entrar no primeiro dia: encaminhado depois, nao serve para mais ninguem
 ALTER TABLE painel_retratos ADD COLUMN IF NOT EXISTS aparelhos text[] NOT NULL DEFAULT '{}';
 REVOKE ALL ON painel_retratos FROM PUBLIC, leitura;
+-- Depois de 30 dias o link nao abre mais, e a copia das contas que estava nele e apagada. Os lancamentos nao mudam.
+-- O bot nao pode mexer nos retratos: ele so chama esta funcao, que so alcanca os vencidos
+CREATE OR REPLACE FUNCTION fn_apagar_retratos() RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public AS
+$$ UPDATE public.painel_retratos SET dados = ''::bytea WHERE dados <> ''::bytea AND criado_em <= now() - interval '30 days' $$;
+REVOKE ALL ON FUNCTION fn_apagar_retratos() FROM PUBLIC;
 
 -- O bot le e insere, mas nao apaga nada
 GRANT USAGE ON SCHEMA public TO bot;
@@ -380,6 +385,7 @@ GRANT SELECT, INSERT, UPDATE ON cotacao_cafe, cotacao_outras, bot_config TO bot;
 GRANT SELECT, INSERT ON cotacao_envios, cotacao_rodadas TO bot;
 GRANT SELECT, INSERT ON painel_retratos TO bot;
 GRANT UPDATE (cancelado_em, aparelhos) ON painel_retratos TO bot;
+GRANT EXECUTE ON FUNCTION fn_apagar_retratos() TO bot;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO bot;
 
 -- quem administra: nome e numero vem do .env (ADMIN_NOME e ADMIN_NUMERO), nunca daqui
