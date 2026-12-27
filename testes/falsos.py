@@ -8,12 +8,14 @@ def item(**k):
     b = dict(descricao="", valor=0, data="", categoria="Outros custos", categoria_sugerida="", grupo_sugerido="nenhum",
              atividade="Geral", contraparte="", forma_pagamento="nao_informado", beneficiario="nenhum", quantidade=0,
              unidade="nenhuma", preco_unitario=0, tipo_cafe="", duvida="", itens=[],
-             parcelas=1, primeira_parcela="", meeiro_acao="nenhuma", meeiro="nao_informado", dividir_meeiro=False)
+             parcelas=1, primeira_parcela="", meeiro_acao="nenhuma", meeiro="nao_informado", dividir_meeiro=False, emprestimo=[])
+    if "emprestimo" in k: k["emprestimo"] = [{**dict(acao="pegou", qual="nao_informado", juros=-1, juros_periodo="nao_informado", iof=0, seguro=0, custos="nao_informado", vencimento="", prazo_meses=0), **k["emprestimo"]}]
     b.update(k); return b
 def filtros(**k):
+    if "emprestimo" in k: k["emprestimo"] = [{**dict(qual="todos", quando=[], valor=0, juros=-1, juros_periodo="nao_informado", iof=0, seguro=0, custos="nao_informado"), **k["emprestimo"], "quando": [{**dict(meses=0, dias=0, data=""), **q} for q in k["emprestimo"].get("quando", [])]}]
     return {**dict(tipo="total", grupos=[], categorias=[], atividade="todas", beneficiario="todos", lancado_por="todos", forma_pagamento="todas",
                    palavra="", periodo="datas", de="2025-01-01", ate="2025-12-31", dividir_por="nada", ordem="recentes", meeiro="todos",
-                   periodo2="nenhum", de2="", ate2="", grafico=False), **k}
+                   periodo2="nenhum", de2="", ate2="", grafico=False, emprestimo=[]), **k}
 def livre(**k):
     return {**dict(possivel=True, titulo="Teste", explicacao="Somei tudo.", sql="SELECT 1", colunas=[], grafico="nenhum"), **k}
 @app.post("/controle")

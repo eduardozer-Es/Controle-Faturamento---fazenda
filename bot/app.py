@@ -37,7 +37,9 @@ from psycopg.rows import dict_row, tuple_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
+import emprestimo
 import painel
+from emprestimo import mais_meses
 
 FUSO = ZoneInfo("America/Sao_Paulo")
 # servico de IA: endereco, modelo e cabecalho extra vem da configuracao (API no formato /v1/messages)
@@ -264,7 +266,7 @@ def palavras_da_fazenda(con):
     """Vocabulario que ajuda o modelo a acertar os nomes e os termos da roca."""
     gente = [r["nome"] for r in con.execute("SELECT nome FROM pessoas WHERE ativo AND nome<>'Casa' ORDER BY nome")]
     return ("Anotações da fazenda de café conilon e arábica, cacau e gado. Sacas, arroba, diária, diarista, colheita, "
-            "roçada, diesel, adubo, ureia, calcário, sacaria, frete, Funrural, Pix, boleto, mercado, retirada. "
+            "roçada, diesel, adubo, ureia, calcário, sacaria, frete, Funrural, Pix, boleto, mercado, retirada, empréstimo, juros, IOF, seguro. "
             + ", ".join(gente) + ".")
 
 
@@ -326,7 +328,7 @@ def contexto(con):
     return cats, ativ, gente
 
 
-def esquema(cats, ativ, gente, meeiros=()):
+def esquema(cats, ativ, gente, meeiros=(), dividas=()):
     texto, num = {"type": "string"}, {"type": "number"}
     item = {
         "descricao": texto, "valor": num, "data": texto,
@@ -346,7 +348,16 @@ def esquema(cats, ativ, gente, meeiros=()):
         "parcelas": {"type": "integer"}, "primeira_parcela": texto,
         "meeiro_acao": {"type": "string", "enum": ["nenhuma", *ACOES_MEEIRO, *CAIXA_MEEIRO]},
         "meeiro": {"type": "string", "enum": [*meeiros, "nao_informado"]},
-        "dividir_meeiro": {"type": "boolean"}, "duvida": texto,
+        "dividir_meeiro": {"type": "boolean"},
+        "emprestimo": {"type": "array", "items": {
+            "type": "object", "additionalProperties": False,
+            "required": ["acao", "qual", "juros", "juros_periodo", "iof", "seguro", "custos", "vencimento", "prazo_meses"],
+            "properties": {"acao": {"type": "string", "enum": ["pegou", "pagou", "quitou"]},
+                           "qual": {"type": "string", "enum": [*(e["rotulo"] for e in dividas), "nao_informado"]},
+                           "juros": num, "juros_periodo": {"type": "string", "enum": ["mes", "ano", "nao_informado"]},
+                           "iof": num, "seguro": num, "custos": {"type": "string", "enum": ["descontado", "somado", "nao_informado"]},
+                           "vencimento": texto, "prazo_meses": {"type": "integer"}}}},
+        "duvida": texto,
     }
     return {
         "type": "object", "additionalProperties": False,
@@ -360,7 +371,7 @@ def esquema(cats, ativ, gente, meeiros=()):
     }
 
 
-def instrucoes(cats, ativ, gente, hoje, quem, meeiros=()):
+def instrucoes(cats, ativ, gente, hoje, quem, meeiros=(), dividas=()):
     lista = "\n".join(f"- {c['nome']} ({c['grupo']}{', ' + c['atividade'] if c['atividade'] else ''})" for c in cats)
     return f"""Você lê mensagens e comprovantes que uma família manda pelo WhatsApp e extrai os lançamentos financeiros da fazenda deles, no Brasil. A fazenda tem café, cacau e gado.
 
@@ -371,10 +382,11 @@ Categorias existentes (grupo, atividade padrão):
 
 Pessoas da família: {', '.join(gente)}.
 Meeiros do cacau: {', '.join(meeiros)}.
+Empréstimos em aberto: {', '.join(e["rotulo"] for e in dividas) or 'nenhum'}.
 
 intencao:
-- lancamento: a mensagem ou o comprovante mostra dinheiro que saiu ou entrou, ou algo da conta do meeiro: cacau colhido, vendido, levado ou entregue, mão de obra dele, adiantamento ou acerto.
-- pergunta: a pessoa quer saber ou ver algo (quanto gastou, quantos sacos comprou, saldo, um gráfico, a história de um preço etc.).
+- lancamento: a mensagem ou o comprovante mostra dinheiro que saiu ou entrou, um empréstimo que pegaram ou pagaram, ou algo da conta do meeiro: cacau colhido, vendido, levado ou entregue, mão de obra dele, adiantamento ou acerto.
+- pergunta: a pessoa quer saber ou ver algo (quanto gastou, quantos sacos comprou, saldo, um gráfico, a história de um preço, quanto vai pagar de um empréstimo etc.). "Se eu pegar 50 mil a 1% ao mês, quanto pago?" é pergunta: o empréstimo ainda não existe.
 - desfazer: a pessoa quer apagar ou cancelar algo que já tinha sido salvo.
 - conversa: qualquer outra coisa.
 Só preencha lancamentos quando a intenção for lancamento. Nos outros casos, devolva a lista vazia.
@@ -407,6 +419,10 @@ Regras dos lançamentos:
   "A mão de obra do meeiro deu 100 e ele pegou 300" são dois: trabalhou 100 e recebeu 300. "Paguei 100 da mão de obra do meeiro", sem falar em adiantamento, são dois: trabalhou 100 e recebeu 100. "Adiantei 200 para o meeiro" é só recebeu 200. "O meeiro entregou 10 kg para pagar o adiantamento" são dois: acertou 10 kg e devolveu 10 kg.
 - meeiro: o nome, se a pessoa disser qual. Senão, nao_informado.
 - dividir_meeiro: true para adubo e para pulverização do cacau, e para qualquer gasto que a pessoa disser que é dividido com o meeiro. Senão, ou se ela disser que não divide, false. O valor continua sendo o total do gasto.
+- emprestimo: vazio, a não ser que a mensagem ou o contrato seja de empréstimo ou financiamento que a família pegou de banco, cooperativa ou pessoa. Aí é um item. Compra parcelada em loja ou no cartão não é empréstimo, e emprestar dinheiro para outra pessoa também não.
+  acao: pegou é o dinheiro emprestado que entrou; pagou é uma parte ou parcela paga; quitou é o pagamento que acabou com a dívida.
+  Em pegou, valor é o total emprestado, sem somar nem tirar juros, IOF e seguro; contraparte é quem emprestou; data é o dia em que pegou. juros é a taxa em porcentagem, como foi dita: "1,5% ao mês" é 1.5 e mes, "12% ao ano" é 12 e ano; 0 se disser que é sem juros, e -1 se não falar de juros. iof e seguro são em reais, 0 se não falar; se vier em porcentagem, calcule sobre o valor. custos diz como IOF e seguro entraram: descontado se saíram do dinheiro que caiu na conta, somado se foram para a dívida; senão, nao_informado. vencimento é o dia de quitar, em AAAA-MM-DD, só se disserem a data; se disserem o prazo, prazo_meses ("para pagar em 1 ano e 3 meses" é 15). Senão, vazio e 0.
+  Em pagou e quitou, valor é quanto pagaram, e qual é um dos empréstimos em aberto, se der para saber. juros é -1, e os outros ficam 0, vazios ou nao_informado.
 - A mensagem pode ter sido falada e transcrita por um programa, com palavras trocadas por outras de som parecido. Use o sentido. Se o valor ou o que foi comprado ficar em dúvida, explique em duvida.
 - descricao: até 8 palavras, dizendo o que foi, sem repetir o valor.
 - duvida: se algo importante estiver ilegível ou ambíguo, explique em uma frase curta. Senão, vazio.
@@ -455,7 +471,7 @@ def chamar_ia(sistema, partes, formato, esforco="low"):
 def entender(con, quem, hoje, texto, anexo=None, atual=None):
     """Devolve (resposta da IA, categorias, pessoas, tokens de entrada, tokens de saida)."""
     cats, ativ, gente = contexto(con)
-    meeiros = meeiros_ativos(con)
+    meeiros, dividas = meeiros_ativos(con), emprestimo.abertos(con, hoje)
     partes = [anexo] if anexo else []
     if atual:
         partes.append({"type": "text", "text":
@@ -469,7 +485,7 @@ def entender(con, quem, hoje, texto, anexo=None, atual=None):
         partes.append({"type": "text", "text": f"<mensagem>{texto}</mensagem>"})
     else:
         partes.append({"type": "text", "text": "A pessoa mandou só o comprovante, sem escrever nada."})
-    saida, te, ts = chamar_ia(instrucoes(cats, ativ, gente, hoje, quem, meeiros), partes, esquema(cats, ativ, gente, meeiros))
+    saida, te, ts = chamar_ia(instrucoes(cats, ativ, gente, hoje, quem, meeiros, dividas), partes, esquema(cats, ativ, gente, meeiros, dividas))
     return saida, cats, gente, te, ts
 
 
@@ -496,7 +512,28 @@ def texto_item(i):
     return f"📦 {quantos(i['quantidade'], i['unidade'])} de {i['produto']}" + (f", {cada} por {i['unidade']}" if cada else "")
 
 
-def normalizar(it, cats, gente, hoje, meeiros=()):
+def ler_emprestimo(it, hoje, dividas):
+    """O pedaco do emprestimo, conferido. None se o lancamento nao for de emprestimo."""
+    e = next(iter(it.get("emprestimo") or []), None)
+    if not e or e["acao"] not in ("pegou", "pagou", "quitou"):
+        return None
+    if e["acao"] != "pegou":
+        qual = next((x for x in dividas if x["rotulo"] == e["qual"]), dividas[0] if len(dividas) == 1 else None)
+        return {"acao": e["acao"], "id": qual and qual["id"], "qual": qual and qual["rotulo"]}
+    juros = Decimal(str(e["juros"])).quantize(Decimal("0.0001"), ROUND_HALF_UP) if 0 <= e["juros"] < 1000 else None
+    iof, seguro = dinheiro(e["iof"]), dinheiro(e["seguro"])
+    try:
+        vence = date.fromisoformat(e["vencimento"])
+    except (ValueError, TypeError):
+        vence = None
+    return {"acao": "pegou", "juros": None if juros is None else str(juros),
+            "juros_periodo": e["juros_periodo"] if e["juros_periodo"] in ("mes", "ano") else "ano" if juros == 0 else None,
+            "iof": str(iof) if iof else None, "seguro": str(seguro) if seguro else None,
+            "custos": e["custos"] if (iof or seguro) and e["custos"] in ("descontado", "somado") else None,
+            "vencimento": vence.isoformat() if vence else None, "prazo_meses": min(max(int(e["prazo_meses"] or 0), 0), 600)}
+
+
+def normalizar(it, cats, gente, hoje, meeiros=(), dividas=()):
     """Confere o que veio da IA e deixa no formato do rascunho."""
     def escolha(v, opcoes):
         return next((o for o in opcoes if o.casefold() == str(v or "").casefold()), None)
@@ -510,10 +547,13 @@ def normalizar(it, cats, gente, hoje, meeiros=()):
             nome, nova = sug[0].upper() + sug[1:], True
     if nome is None:
         nome = "Outros custos"
-    acao = it["meeiro_acao"] if it["meeiro_acao"] in (*ACOES_MEEIRO, *CAIXA_MEEIRO) and meeiros else None
+    emp = ler_emprestimo(it, hoje, dividas)
+    acao = it["meeiro_acao"] if it["meeiro_acao"] in (*ACOES_MEEIRO, *CAIXA_MEEIRO) and meeiros and not emp else None
     if acao in CAIXA_MEEIRO:
         nome, nova = CAIXA_MEEIRO[acao], False
     grupo = it["grupo_sugerido"] if nova else next(c["grupo"] for c in cats if c["nome"] == nome)
+    if emp:  # conta separada, fora do dinheiro da fazenda
+        grupo, nome, nova = "emprestimo", "Empréstimo", False
     try:
         dia = date.fromisoformat(it["data"])
     except (ValueError, TypeError):
@@ -538,21 +578,25 @@ def normalizar(it, cats, gente, hoje, meeiros=()):
     if itens and valor is None and all(i["valor"] for i in itens):
         valor = dinheiro(sum(Decimal(i["valor"]) for i in itens))
     dividir = bool(it["dividir_meeiro"] and meeiros and grupo in ("custeio", "investimento"))
-    vezes = min(max(int(it["parcelas"] or 1), 1), 60) if valor and grupo != "meeiro" else 1
+    vezes = min(max(int(it["parcelas"] or 1), 1), 60) if valor and grupo not in ("meeiro", "emprestimo") else 1
     if vezes > 1 and valor < vezes:
         vezes = 1
     try:
         primeira = date.fromisoformat(it["primeira_parcela"]) if vezes > 1 else None
     except (ValueError, TypeError):
         primeira = None
+    if emp and emp.get("prazo_meses") and not emp["vencimento"]:
+        emp["vencimento"] = mais_meses(dia, emp["prazo_meses"]).isoformat()
+    if emp and emp.get("vencimento") and emp["vencimento"] <= dia.isoformat():
+        emp["vencimento"] = None
     return {
-        "descricao": limpo(it["descricao"], 120), "valor": str(valor) if valor else None,
+        "emprestimo": emp, "descricao": limpo(it["descricao"], 120), "valor": str(valor) if valor else None,
         "data": dia.isoformat(), "categoria": nome, "categoria_nova": nova, "grupo": grupo,
         "parcelas": vezes, "primeira_parcela": primeira.isoformat() if primeira and primeira >= dia else None,
         "meeiro_acao": acao, "dividir_meeiro": dividir, "kg": str(kg) if kg else None,
         "preco_kg": str(preco_kg) if preco_kg else None,
         "meeiro": (escolha(it["meeiro"], meeiros) or (meeiros[0] if len(meeiros) == 1 else None)) if acao or dividir else None,
-        "atividade": "Cacau" if acao else it["atividade"], "contraparte": limpo(it["contraparte"], 80) or None,
+        "atividade": "Cacau" if acao else "Geral" if emp else it["atividade"], "contraparte": limpo(it["contraparte"], 80) or None,
         "forma_pagamento": escolha(it["forma_pagamento"], FORMAS),
         "beneficiario": escolha(it["beneficiario"], gente) if grupo == "retirada" else None,
         "quantidade": str(qtd) if qtd else None, "unidade": unidade,
@@ -583,7 +627,7 @@ ICONE_CATEGORIA = {
     "Salários e encargos": "👷", "Mão de obra - colheita": "🧺", "Combustível": "⛽", "Manutenção de máquinas": "🔧",
     "Máquinas e equipamentos": "🚜", "Energia elétrica": "💡", "Frete": "🚚", "Beneficiamento / sacaria": "📦",
     "Impostos / Funrural": "🏛️", "Benfeitorias": "🏗️", "Ração / sal mineral": "🌾", "Vacina / veterinário": "💉",
-    "Pasto e cerca": "🌿", "Retirada": "👤", "Acerto do meeiro": "🤝", "Mão de obra - meeiro": "👷", "Meeiro": "🤝"}  # categoria nova, criada pela familia, fica com a etiqueta
+    "Pasto e cerca": "🌿", "Retirada": "👤", "Acerto do meeiro": "🤝", "Mão de obra - meeiro": "👷", "Meeiro": "🤝", "Empréstimo": "🏦"}  # categoria nova, criada pela familia, fica com a etiqueta
 ICONE_ATIVIDADE = {"Café": "☕", "Cacau": "🍫", "Gado": "🐂"}
 ICONE_FORMA = {"pix": "📲", "dinheiro": "💵", "boleto": "🧾", "transferencia": "🏦"}
 NOMES_FORMA = {"cartao": "cartão", "transferencia": "transferência"}
@@ -600,12 +644,15 @@ def ajuda(con, pessoa):
               "• comprei 900 de peça em 3 vezes no cartão\n• tirei 500 pra mim\nSó salva depois que você tocar em *Confirmar*.",
               "🤝 *Meeiro do cacau*\n• colhemos 100 kg de cacau\n• o meeiro vendeu 70 kg\n"
               "• a mão de obra do meeiro deu 100 e ele pegou 300\n• acerta em cacau o que o meeiro deve",
+              "🏦 *Empréstimo* (conta separada, fora dos gastos)\n• peguei 50 mil no banco a 12% ao ano, IOF 190 e seguro 300\n"
+              "• paguei 10 mil do empréstimo\n• quitei o empréstimo com 45 mil",
               "🗑️ *Consertar*\n• *apagar* mostra os últimos, para você escolher\n• antes de salvar, toque em *Corrigir* e escreva o que muda",
               "📈 *Preços*\n• *preço* mostra o café, o cacau e o boi\n• *parar preços* e *voltar preços* desligam e ligam a mensagem do dia"]
     if pode_consultar(pessoa):
         blocos.append("📊 *Perguntar as contas* (do seu jeito)\n• quanto gastei este mês?\n• com o que mais gastei este ano?\n"
                       "• quantos sacos de adubo comprei?\n• gastei mais em novembro ou em outubro?\n• gráfico dos gastos por mês\n"
-                      "• quais parcelas ainda faltam?\n• quanto o meeiro deve?")
+                      "• quais parcelas ainda faltam?\n• quanto o meeiro deve?\n"
+                      "• quanto vou pagar do empréstimo daqui 1 ano e 3 meses?\n• se eu pegar 30 mil a 1% ao mês, quanto pago em 2 anos?")
         if painel.modo(con) != "desligado":
             blocos.append("🖥️ *Painel*\n• *painel* manda o link com as contas daquele momento")
     if pessoa["admin"]:
@@ -620,6 +667,8 @@ def ajuda(con, pessoa):
 
 
 def pergunta_faltando(d, gente):
+    if d["grupo"] == "emprestimo":
+        return falta_emprestimo(d)
     if d["grupo"] == "meeiro" and d["meeiro_acao"] == "trabalhou" and not d["valor"]:
         return "*Mão de obra do meeiro*: quanto deu, em reais?"
     if d["grupo"] == "meeiro" and d["meeiro_acao"] == "acertou" and d["meeiro"] and not (d["kg"] and d["valor"]):
@@ -641,6 +690,8 @@ def pergunta_faltando(d, gente):
 def perguntar(con, r, para, falta):
     """Pergunta o que falta. Para retirada, oferece os nomes para tocar."""
     d, rid = r["dados"], r["id"]
+    if d["grupo"] == "emprestimo":
+        return perguntar_emprestimo(con, r, para, falta)
     if d["grupo"] == "meeiro" and "qual meeiro" not in falta:
         return enviar_botoes(para, "❓ " + falta + "\n✍️ Escreva aqui.", [(f"no:{rid}", "❌ Cancelar")])
     if (d.get("meeiro_acao") or d.get("dividir_meeiro")) and not d["meeiro"]:
@@ -664,6 +715,8 @@ def perguntar(con, r, para, falta):
 def montar_resumo(con, d, hoje):
     if d["grupo"] == "meeiro":
         return resumo_meeiro(con, d, hoje)
+    if d["grupo"] == "emprestimo":
+        return resumo_emprestimo(con, d, hoje)
     avisos, parcelas = [], dividir_parcelas(d)
     if d["duvida"]:
         avisos.append(d["duvida"])
@@ -733,6 +786,10 @@ def montar_resumo(con, d, hoje):
 def apresentar(con, r, pessoa, para, hoje):
     """Manda o resumo com os botoes, ou pergunta o que falta."""
     d = r["dados"]
+    if d["grupo"] == "emprestimo" and d["emprestimo"]["acao"] != "pegou" and not emprestimo.abertos(con, hoje):
+        con.execute("UPDATE bot_rascunhos SET estado='cancelado', atualizado_em=now() WHERE id=%s", (r["id"],))
+        return enviar_texto(para, "📭 Não tem nenhum empréstimo em aberto anotado, então não tenho de onde abater.\n\n"
+                                  "Anote ele primeiro, por exemplo: *peguei 50 mil no banco em 10/03, a 12% ao ano*. Depois mande o pagamento de novo.")
     falta = pergunta_faltando(d, contexto(con)[2])
     if falta:
         wamid, estado = perguntar(con, r, para, falta), "corrigindo"
@@ -768,6 +825,11 @@ def gravar(con, rid, estado_esperado, quem, numero):
                         (d["data"], d["meeiro_acao"], d["kg"], d["valor"], d["descricao"], r["pessoa_id"], rid, d["meeiro"]))
             con.execute("UPDATE bot_rascunhos SET estado='salvo', atualizado_em=now() WHERE id=%s", (rid,))
             registrar(con, quem, numero, "confirmou", d, rid, detalhe=f"{ACOES_MEEIRO[d['meeiro_acao']]}" + (f": {quantidade_br(d['kg'])} kg" if d["kg"] else "") + f" ({d['meeiro']})")
+            return True
+        if d["grupo"] == "emprestimo":
+            gravar_emprestimo(con, d, r["pessoa_id"], rid)
+            con.execute("UPDATE bot_rascunhos SET estado='salvo', atualizado_em=now() WHERE id=%s", (rid,))
+            registrar(con, quem, numero, "confirmou", d, rid, detalhe=detalhe_emprestimo(d))
             return True
         cat = con.execute("SELECT id FROM categorias WHERE lower(nome)=lower(%s)", (d["categoria"],)).fetchone()
         if cat and d["categoria_nova"]:
@@ -818,7 +880,7 @@ def gravar(con, rid, estado_esperado, quem, numero):
     return True
 
 
-def confirmar(con, r, pessoa, m):
+def confirmar(con, r, pessoa, m, hoje):
     para = m["de"]
     if r["dados"]["categoria_nova"] and not pessoa["admin"]:
         n = con.execute("""UPDATE bot_rascunhos SET estado='aguardando_admin', atualizado_em=now()
@@ -835,6 +897,9 @@ def confirmar(con, r, pessoa, m):
             if r["dados"].get("meeiro_acao") and pode_consultar(pessoa):  # como ficou a conta dele depois disso
                 v = con.execute("SELECT * FROM vw_meeiro WHERE nome=%s", (r["dados"]["meeiro"],)).fetchone()
                 enviar_texto(para, f"🤝 *Conta {do_meeiro(v['nome'])} agora:*\n" + "\n".join(saldos_do_meeiro(con, v)))
+            emp = r["dados"].get("emprestimo")
+            if emp and emp["acao"] != "pegou" and pode_consultar(pessoa):
+                enviar_texto(para, depois_de_pagar(con, emp, hoje))
         else:
             enviar_texto(para, "👌 Esse aí já estava resolvido. Não mudei nada.")
     except UniqueViolation:
@@ -863,29 +928,36 @@ def clique(con, pessoa, m, botao, hoje):
     if acao == "cafe":  # o toque ja abre mais 24 horas no WhatsApp; se tinha pedido para parar, volta a receber
         con.execute("UPDATE pessoas SET recebe_cafe=true WHERE id=%s AND NOT recebe_cafe", (pessoa["id"],))
         return reagir(para, m["wamid"], "👍")
-    if acao not in ("ok", "ed", "no", "ap", "re", "del", "fica", "de", "faz", "me", "ve", "vm", "dm", "lista") or not num.isdigit():
+    if acao not in ("ok", "ed", "no", "ap", "re", "del", "fica", "de", "faz", "me", "ve", "vm", "dm", "ve_e", "del_e", "ve_p", "del_p", "lista",
+                    "em_mes", "em_ano", "em_desc", "em_soma", "em_qual") or not num.isdigit():
         return
     if acao == "lista":
         return desfazer(con, pessoa, para)
     if acao == "fica":
         return reagir(para, m["wamid"], "👍")
-    if acao in ("ve", "vm", "del", "dm"):  # escolheu na lista do que apagar, ou confirmou que quer apagar
-        cacau = acao in ("vm", "dm")
-        u = next(iter(pode_apagar(con, pessoa, lid=int(num), tipo="m" if cacau else "l")), None)
+    if acao in VER_PARA_APAGAR.values() or acao in APAGAR.values():  # escolheu na lista do que apagar, ou confirmou que quer apagar
+        tipo = next(k for k in APAGAR if acao in (VER_PARA_APAGAR[k], APAGAR[k]))
+        cacau = tipo == "m"
+        u = next(iter(pode_apagar(con, pessoa, lid=int(num), tipo=tipo)), None)
         if not u:
             return enviar_texto(para, "👌 Esse já estava apagado.")
-        if acao in ("ve", "vm"):
+        if acao in VER_PARA_APAGAR.values():
             return perguntar_apagar(para, pessoa, u, outros=False)
         with con.transaction():
             if cacau:
                 n = con.execute("UPDATE meeiro_cacau SET status='cancelado' WHERE id=%s AND status='confirmado'", (u["id"],)).rowcount
+            elif tipo == "e":  # os pagamentos dele saem junto
+                con.execute("UPDATE emprestimo_pagamentos SET status='cancelado' WHERE emprestimo_id=%s AND status='confirmado'", (u["id"],))
+                n = con.execute("UPDATE emprestimos SET status='cancelado' WHERE id=%s AND status='confirmado'", (u["id"],)).rowcount
+            elif tipo == "p":
+                n = con.execute("UPDATE emprestimo_pagamentos SET status='cancelado' WHERE id=%s AND status='confirmado'", (u["id"],)).rowcount
             else:  # numa compra parcelada saem todas as parcelas
                 n = con.execute("UPDATE lancamentos SET status='cancelado' WHERE (id=%s OR compra_id=%s) AND status='confirmado'",
                                 (u["id"], u["id"])).rowcount
             if n:
                 extra = [quanto_foi(u)] if cacau else [f"{u['parcelas']} parcelas"] if u["parcelas"] > 1 else []
                 extra += [f"lançado por {u['dono']}"] if u["dono"] != pessoa["nome"] else []
-                registrar(con, pessoa, para, "apagou", u, lancamento_id=None if cacau else u["id"], detalhe=", ".join(extra) or None)
+                registrar(con, pessoa, para, "apagou", u, lancamento_id=u["id"] if tipo == "l" else None, detalhe=", ".join(extra) or None)
         return reagir(para, m["wamid"], "🗑️") if n else enviar_texto(para, "👌 Esse já estava apagado.")
 
     r = rascunho(con, int(num))
@@ -923,6 +995,8 @@ def clique(con, pessoa, m, botao, hoje):
         return
     if r["estado"] not in ("aguardando", "corrigindo"):
         return enviar_texto(para, "👌 Esse aí já estava resolvido. Não mudei nada.")
+    if acao.startswith("em_"):
+        return clique_emprestimo(con, r, pessoa, para, acao, extra, hoje)
     if acao in ("de", "faz", "me"):
         if r["estado"] != "corrigindo" or not pergunta_faltando(r["dados"], []):
             return enviar_texto(para, "👆 Isso já foi respondido. Use os botões do resumo mais novo.")
@@ -947,11 +1021,12 @@ def clique(con, pessoa, m, botao, hoje):
             if pergunta_faltando(r["dados"], []):
                 return enviar_texto(para, "❓ Ainda falta uma informação. Responda à pergunta que eu fiz.")
             con.execute("UPDATE bot_rascunhos SET estado='aguardando' WHERE id=%s", (r["id"],))
-        confirmar(con, r, pessoa, m)
+        confirmar(con, r, pessoa, m, hoje)
     elif acao == "ed":
         con.execute("UPDATE bot_rascunhos SET estado='corrigindo', atualizado_em=now() WHERE id=%s", (r["id"],))
         enviar_texto(para, "✏️ O que está errado? Escreva do seu jeito, por exemplo:\n"
-                           "💵 o valor é 380\n📅 foi ontem\n🍫 é do cacau\n🚚 a categoria é frete")
+                           + ("📈 os juros são 1,2% ao mês\n🧾 o IOF foi 190 e o seguro 300\n📅 foi em 10/03" if r["dados"]["grupo"] == "emprestimo" else
+                              "💵 o valor é 380\n📅 foi ontem\n🍫 é do cacau\n🚚 a categoria é frete"))
     else:
         con.execute("UPDATE bot_rascunhos SET estado='cancelado', atualizado_em=now() WHERE id=%s", (r["id"],))
         registrar(con, pessoa, para, "cancelou antes de salvar", r["dados"], r["id"])
@@ -964,7 +1039,7 @@ def corrigir(con, r, pessoa, m, texto, hoje):
     somar_tokens(con, m, te, ts)
     if not saida["lancamentos"]:
         return enviar_texto(m["de"], "🤔 Não entendi a correção. Escreva só o que muda, por exemplo: o valor é 380")
-    novo = completar_acerto(con, normalizar(saida["lancamentos"][0], cats, gente, hoje, meeiros_ativos(con)))
+    novo = completar_acerto(con, normalizar(saida["lancamentos"][0], cats, gente, hoje, meeiros_ativos(con), emprestimo.abertos(con, hoje)))
     con.execute("UPDATE bot_rascunhos SET dados=%s, texto=concat_ws(E'\\n', texto, %s::text), atualizado_em=now() "
                 "WHERE id=%s", (Jsonb(novo), texto, r["id"]))
     registrar(con, pessoa, m["de"], "corrigiu", novo, r["id"], detalhe=texto[:300])
@@ -1003,7 +1078,7 @@ def novo_lancamento(con, pessoa, m, texto, media_id, hoje):
                     INSERT INTO bot_rascunhos (pessoa_id, wamid_origem, item, texto, dados, comprovante_path, comprovante_hash)
                     VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
                                        (pessoa["id"], m["wamid"], i, texto or None,
-                                        Jsonb(d := completar_acerto(con, normalizar(it, cats, gente, hoje, meeiros_ativos(con)))), rel, h)).fetchone()["id"])
+                                        Jsonb(d := completar_acerto(con, normalizar(it, cats, gente, hoje, meeiros_ativos(con), emprestimo.abertos(con, hoje)))), rel, h)).fetchone()["id"])
                 registrar(con, pessoa, para, "mandou foto" if media_id else "mandou", d, ids[-1], detalhe=texto[:300] or None)
         for i in ids:
             apresentar(con, rascunho(con, i), pessoa, para, hoje)
@@ -1022,8 +1097,13 @@ PEDE_APAGAR = re.compile(r"(quero |queria |preciso |pode |da pra |como )?"
                          r"(apag(ar?|o)|exclu(ir?|o)|delet(ar?|o)|desfa(z|zer|co))\b")
 
 
+VER_PARA_APAGAR = {"l": "ve", "m": "vm", "e": "ve_e", "p": "ve_p"}  # o botao de cada tipo de lancamento
+APAGAR = {"l": "del", "m": "dm", "e": "del_e", "p": "del_p"}
+
+
 def pode_apagar(con, pessoa, lid=None, tipo="l", so_dela=False, quantos=1):
-    """O que a pessoa pode apagar, do mais novo para o mais velho: lancamentos (tipo l) e cacau do meeiro (tipo m).
+    """O que a pessoa pode apagar, do mais novo para o mais velho: lancamentos (tipo l), cacau do meeiro (tipo m),
+    emprestimos (tipo e) e pagamentos deles (tipo p).
     Compra parcelada aparece uma vez so, com o total. Administrador pode apagar os de todos."""
     return con.execute("""
         SELECT * FROM (
@@ -1040,7 +1120,19 @@ def pode_apagar(con, pessoa, lid=None, tipo="l", so_dela=False, quantos=1):
                    || CASE WHEN q.nome='Meeiro' THEN '' ELSE ' (' || q.nome || ')' END,
                  'Meeiro', 'meeiro', NULL, p.nome, k.lancado_por_id, k.criado_em
             FROM meeiro_cacau k JOIN meeiros q ON q.id=k.meeiro_id JOIN pessoas p ON p.id=k.lancado_por_id
-           WHERE k.status='confirmado') u
+           WHERE k.status='confirmado'
+          UNION ALL
+          SELECT 'e', e.id, e.data, 1, NULL, e.valor, 'Empréstimo: ' || e.nome || CASE WHEN n > 0 THEN ' (apaga também ' ||
+                 CASE WHEN n = 1 THEN 'o pagamento dele)' ELSE 'os ' || n || ' pagamentos dele)' END ELSE '' END,
+                 'Empréstimo', 'emprestimo', NULL, p.nome, e.lancado_por_id, e.criado_em
+            FROM emprestimos e JOIN pessoas p ON p.id=e.lancado_por_id
+           CROSS JOIN LATERAL (SELECT count(*) AS n FROM emprestimo_pagamentos g WHERE g.emprestimo_id=e.id AND g.status='confirmado') g
+           WHERE e.status='confirmado'
+          UNION ALL
+          SELECT 'p', g.id, g.data, 1, NULL, g.valor, 'Pagamento do empréstimo: ' || e.nome,
+                 'Empréstimo', 'emprestimo', NULL, p.nome, g.lancado_por_id, g.criado_em
+            FROM emprestimo_pagamentos g JOIN emprestimos e ON e.id=g.emprestimo_id JOIN pessoas p ON p.id=g.lancado_por_id
+           WHERE g.status='confirmado') u
          WHERE (lancado_por_id=%s OR %s) AND (%s::int IS NULL OR (id=%s AND tipo=%s))
          ORDER BY criado_em DESC, id DESC LIMIT %s""",
                        (pessoa["id"], pessoa["admin"] and not so_dela, lid, lid, tipo, quantos)).fetchall()
@@ -1055,7 +1147,7 @@ def perguntar_apagar(para, pessoa, u, outros):
     todas = f"\n🗓️ Apaga as {u['parcelas']} parcelas" if u["parcelas"] > 1 else ""
     enviar_botoes(para, f"🗑️ Apagar este lançamento?\n\n*{quanto_foi(u)}* · {u['descricao'] or u['categoria']}\n"
                         f"📅 {u['data']:%d/%m/%Y}\n{ICONE_CATEGORIA.get(u['categoria'], '🏷️')} {u['categoria']}{todas}{de}",
-                  [(f"{'dm' if u['tipo'] == 'm' else 'del'}:{u['id']}", "🗑️ Apagar"), (f"fica:{u['id']}", "👍 Deixar como está")]
+                  [(f"{APAGAR[u['tipo']]}:{u['id']}", "🗑️ Apagar"), (f"fica:{u['id']}", "👍 Deixar como está")]
                   + ([("lista:1", "📋 Ver outros")] if outros else []))
 
 
@@ -1073,7 +1165,7 @@ def desfazer(con, pessoa, para, texto=""):
     if len(todos) == 1 and not abertos:
         return perguntar_apagar(para, pessoa, todos[0], outros=False)
     linhas = [(f"no:{r['id']}", "⏳ " + (f"{quantidade_br(r['dados']['kg'])} kg" if r["dados"].get("kg") else reais(r["dados"]["valor"] or 0)), f"Ainda não salvo · {r['dados']['descricao']}") for r in abertos]
-    linhas += [(f"{'vm' if u['tipo'] == 'm' else 've'}:{u['id']}", f"{ICONE_CATEGORIA.get(u['categoria'], '🏷️')} {quanto_foi(u)}", f"{u['data']:%d/%m} · " + (f"{u['dono']} · " if pessoa["admin"] else "")
+    linhas += [(f"{VER_PARA_APAGAR[u['tipo']]}:{u['id']}", f"{ICONE_CATEGORIA.get(u['categoria'], '🏷️')} {quanto_foi(u)}", f"{u['data']:%d/%m} · " + (f"{u['dono']} · " if pessoa["admin"] else "")
                 + (u["descricao"] or u["categoria"])) for u in todos]
     enviar(para, {"type": "interactive", "interactive": {
         "type": "list", "body": {"text": "🗑️ Qual lançamento você quer apagar? Toque em *Escolher*."},
@@ -1251,14 +1343,262 @@ def comando_meeiro(con, pessoa, para, resto):
         enviar_texto(para, "✏️ Para pôr o nome dele, escreva */meeiro* e o nome.")
 
 
+# --------------------------------------------------------------------- emprestimo
+
+EXEMPLO_JUROS = "por exemplo: 12% ao ano, 1% ao mês ou sem juros"
+NOTA_JUROS = "_Conta de juros compostos. O banco pode dar uma diferença pequena, pelo jeito dele de contar os dias._"
+
+
+def taxa_br(v):
+    v = Decimal(str(v))
+    return numero_br(v, 4).rstrip("0").rstrip(",") + "%"
+
+
+def texto_juros(taxa, periodo):
+    if not Decimal(str(taxa)):
+        return "sem juros"
+    outro = numero_br(emprestimo.equivalente(taxa, periodo))
+    return f"*{taxa_br(taxa)} ao {'mês' if periodo == 'mes' else 'ano'}* ({outro}% ao {'ano' if periodo == 'mes' else 'mês'})"
+
+
+def falta_emprestimo(d):
+    e = d["emprestimo"]
+    if e["acao"] != "pegou":
+        if not d["valor"]:
+            return "Quanto foi pago do empréstimo?"
+        return None if e["id"] else "Esse pagamento é de qual empréstimo?"
+    if not d["valor"]:
+        return "Quanto vocês pegaram emprestado?"
+    if e["juros"] is None:
+        return f"Quanto é de juros? Escreva a taxa, {EXEMPLO_JUROS}."
+    if not e["juros_periodo"]:
+        return f"Os juros de {taxa_br(e['juros'])} são ao mês ou ao ano?"
+    if (e["iof"] or e["seguro"]) and not e["custos"]:
+        return ("Como entraram o IOF e o seguro?\n\n➖ *Descontado*: o banco tirou do dinheiro, e caiu menos na conta.\n"
+                "➕ *Somado*: caiu tudo na conta, e a dívida ficou maior.")
+    return None
+
+
+def perguntar_emprestimo(con, r, para, falta):
+    d, rid = r["dados"], r["id"]
+    e, nao = d["emprestimo"], (f"no:{rid}", "❌ Cancelar")
+    if d["valor"] and e["acao"] != "pegou":
+        abertos = emprestimo.abertos(con, datetime.now(FUSO).date())[-9:]
+        return enviar(para, {"type": "interactive", "interactive": {
+            "type": "list", "body": {"text": "🏦 " + falta},
+            "action": {"button": "Escolher", "sections": [{"title": "Empréstimos", "rows": [
+                {"id": f"em_qual:{rid}:{x['id']}", "title": ("🏦 " + x["rotulo"])[:23], "description": f"{reais(x['valor'])} em {x['data']:%d/%m/%Y}"} for x in abertos]
+                + [{"id": nao[0], "title": nao[1]}]}]}}})
+    if d["valor"] and e["juros"] is not None and not e["juros_periodo"]:
+        return enviar_botoes(para, "❓ " + falta, [(f"em_mes:{rid}", "📅 Ao mês"), (f"em_ano:{rid}", "🗓️ Ao ano"), nao])
+    if d["valor"] and e["juros"] is not None:
+        return enviar_botoes(para, "❓ " + falta, [(f"em_desc:{rid}", "➖ Descontado"), (f"em_soma:{rid}", "➕ Somado"), nao])
+    return enviar_botoes(para, "❓ " + falta + "\n✍️ Escreva aqui.", [nao])
+
+
+def clique_emprestimo(con, r, pessoa, para, acao, extra, hoje):
+    """Resposta por botao a uma pergunta de perguntar_emprestimo. So vale para a pergunta que ainda esta aberta."""
+    e = (r["dados"].get("emprestimo") or {}) if r["estado"] == "corrigindo" else {}
+    novo = None
+    if e.get("acao") == "pegou" and e["juros"] is not None:
+        if acao in ("em_mes", "em_ano") and not e["juros_periodo"]:
+            novo = {"juros_periodo": acao[3:]}
+        elif acao in ("em_desc", "em_soma") and e["juros_periodo"] and not e["custos"]:
+            novo = {"custos": "descontado" if acao == "em_desc" else "somado"}
+    elif e and acao == "em_qual" and not e.get("id"):
+        x = next((x for x in emprestimo.abertos(con, hoje) if str(x["id"]) == extra), None)
+        novo = x and {"id": x["id"], "qual": x["rotulo"]}
+    if not novo:
+        return enviar_texto(para, "👆 Isso já foi respondido. Use os botões do resumo mais novo.")
+    con.execute("UPDATE bot_rascunhos SET dados=dados || %s, atualizado_em=now() WHERE id=%s", (Jsonb({"emprestimo": {**e, **novo}}), r["id"]))
+    apresentar(con, rascunho(con, r["id"]), pessoa, para, hoje)
+
+
+def texto_custos(iof, seguro, como):
+    partes = [f"{nome} {reais(v)}" for nome, v in (("IOF", iof), ("seguro", seguro)) if v and Decimal(v)]
+    fim = {"descontado": "descontado", "somado": "somado"}.get(como)
+    return "🧾 " + " e ".join(partes) + (f", {fim}{'s' if len(partes) > 1 else ''}" if fim else "")
+
+
+def linhas_prazos(e, prazos):
+    """prazos = [(nome, dia)]. Quanto precisa para quitar em cada dia, se nao pagar nada antes, e quanto disso tudo e juros."""
+    linhas = []
+    for nome, dia in prazos:
+        v = emprestimo.deve_em(e, dia)
+        juros = v + e.get("pago", 0) - e["inicio"]
+        juros = f", {reais(juros)} de juros" if juros > 0 else ""
+        linhas.append(f"• {nome} ({dia:%d/%m/%Y}): *{reais(v)}*{juros}")
+    return linhas
+
+
+def prazos_de_sempre(hoje, meses=emprestimo.PRAZOS):
+    return [(emprestimo.texto_prazo(m), mais_meses(hoje, m)) for m in meses]
+
+
+def resumo_emprestimo(con, d, hoje):
+    """Resumo do emprestimo ou do pagamento, antes de confirmar."""
+    e, dia, valor = d["emprestimo"], date.fromisoformat(d["data"]), Decimal(d["valor"])
+    avisos = [d["duvida"]] if d["duvida"] else []
+    if dia > hoje:
+        avisos.append("A data está no futuro. Confira.")
+    if e["acao"] != "pegou":
+        x = next((x for x in emprestimo.carregar(con, hoje) if x["id"] == e["id"]), None)
+        rep = con.execute("""SELECT 1 FROM emprestimo_pagamentos WHERE status='confirmado' AND emprestimo_id=%s AND data=%s AND valor=%s""",
+                          (e["id"], dia, valor)).fetchone()
+        if rep:
+            avisos.append("Parece repetido: já tem um pagamento igual nesse dia.")
+        if x and dia < x["data"]:
+            avisos.append(f"Esse dia é antes do empréstimo, que é de {x['data']:%d/%m/%Y}. Confira.")
+        elif x and not e["acao"] == "quitou" and valor > emprestimo.deve_em(x, dia):
+            avisos.append("É mais do que falta pagar pela minha conta. Confira.")
+        linhas = [f"💸 *Pagamento de empréstimo* de *{reais(valor)}*", f"🏦 {e['qual']}", f"📅 {dia:%d/%m/%Y}"]
+        if e["acao"] == "quitou":
+            linhas.append("✅ Com este pagamento, ele fica *quitado*")
+        linhas.append("▫️ Não entra nos gastos da fazenda")
+    else:
+        nome, custos = d["contraparte"] or "Empréstimo", Decimal(e["iof"] or 0) + Decimal(e["seguro"] or 0)
+        inicio, caiu = emprestimo.comeco(valor, custos, e["custos"])
+        rep = con.execute("SELECT 1 FROM emprestimos WHERE status='confirmado' AND lower(nome)=lower(%s) AND data=%s AND valor=%s", (nome, dia, valor)).fetchone()
+        if rep:
+            avisos.append("Parece repetido: já tem um igual nesse dia.")
+        taxa, ano = Decimal(e["juros"]), e["juros_periodo"] == "ano"
+        if taxa and not ano and emprestimo.equivalente(taxa, "mes") > 100:
+            avisos.append(f"{taxa_br(taxa)} ao mês é muito alto. Confira se não é ao ano.")
+        elif taxa and ano and taxa < 3:
+            avisos.append(f"{taxa_br(taxa)} ao ano é bem baixo. Confira se não é ao mês.")
+        linhas = [f"🏦 *Empréstimo* de *{reais(valor)}*"] + ([f"🏪 {nome}"] if d["contraparte"] else []) + [f"📅 {dia:%d/%m/%Y}", f"📈 Juros: {texto_juros(taxa, e['juros_periodo'])}"]
+        if custos:
+            linhas += [texto_custos(e["iof"], e["seguro"], e["custos"]),
+                       f"💵 Caiu na conta: *{reais(caiu)}*" if e["custos"] == "descontado" else f"💳 A dívida começa em *{reais(inicio)}*"]
+        elif taxa:
+            linhas.append("🧾 Sem IOF e seguro. Se tiver, toque em *Corrigir* e escreva quanto foi")
+        conta = {"data": dia, "inicio": inicio, "taxa": taxa, "periodo": e["juros_periodo"], "pagamentos": []}
+        prazos = prazos_de_sempre(dia, (6, 12, 24))
+        if e["vencimento"]:
+            vence = date.fromisoformat(e["vencimento"])
+            prazos = [p for p in prazos if p[1] < vence] + [("no vencimento", vence)]
+        linhas += ["", "*Para quitar de uma vez em*"] + linhas_prazos(conta, prazos)
+        linhas += ["", "▫️ Fica numa conta separada: não conta como entrada da fazenda"]
+    linhas += ([""] + [f"⚠️ {a}" for a in avisos] if avisos else []) + ["", "👇 Está certo?"]
+    return "\n".join(linhas), bool(rep)
+
+
+def detalhe_emprestimo(d):
+    e = d["emprestimo"]
+    if e["acao"] == "pegou":
+        return f"pegou, {taxa_br(e['juros'])} ao {'mês' if e['juros_periodo'] == 'mes' else 'ano'}"
+    return f"{'quitou' if e['acao'] == 'quitou' else 'pagou'}, {e['qual']}"
+
+
+def gravar_emprestimo(con, d, pessoa_id, rid):
+    e = d["emprestimo"]
+    if e["acao"] == "pegou":
+        con.execute("""INSERT INTO emprestimos (nome, data, valor, taxa, periodo, iof, seguro, custos, vencimento, descricao, lancado_por_id, rascunho_id)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                    (d["contraparte"] or "Empréstimo", d["data"], d["valor"], e["juros"], e["juros_periodo"], e["iof"] or 0, e["seguro"] or 0,
+                     e["custos"], e["vencimento"], d["descricao"], pessoa_id, rid))
+    else:
+        con.execute("INSERT INTO emprestimo_pagamentos (emprestimo_id, data, valor, quitou, lancado_por_id, rascunho_id) VALUES (%s,%s,%s,%s,%s,%s)",
+                    (e["id"], d["data"], d["valor"], e["acao"] == "quitou", pessoa_id, rid))
+
+
+def como_terminou(e):
+    juros = e["pago"] - e["inicio"]
+    return f"✅ *Quitado* em {e['quitado']:%d/%m/%Y}. Pagou {reais(e['pago'])} no total" + (f", {reais(juros)} de juros" if juros > 0 else "") + "."
+
+
+def depois_de_pagar(con, emp, hoje):
+    e = next((x for x in emprestimo.carregar(con, hoje) if x["id"] == emp["id"]), None)
+    if not e:
+        return "👌 Anotado."
+    if e["quitado"]:
+        return f"🏦 *{e['nome']}*\n{como_terminou(e)}"
+    t = f"🏦 *{e['rotulo']}*\n🔴 Falta *{reais(e['deve'])}*, com os juros até hoje"
+    if e["deve"] < e["valor"] / 50:  # sobrou um resto: pode ser so a diferenca da conta do banco
+        t += "\n\nSe era para acabar com a dívida, apague este pagamento e escreva: *quitei o empréstimo com " + quantidade_br(e["pagamentos"][-1]["valor"]) + "*"
+    return t
+
+
+def conta_emprestimo(e, prazos):
+    linhas = [f"🏦 *{e['rotulo']}*", f"Pegou {reais(e['valor'])} em {e['data']:%d/%m/%Y}, {texto_juros(e['taxa'], e['periodo'])}"]
+    if e["custos"]:
+        linhas.append(texto_custos(e["iof"], e["seguro"], e["como"]))
+    if e["pago"]:
+        n = len(e["pagamentos"])
+        linhas.append(f"💸 Já pagou: {reais(e['pago'])}" + (f", em {n} vezes" if n > 1 else ""))
+    if e["quitado"]:
+        return "\n".join([*linhas, como_terminou(e)])
+    linhas.append(f"🔴 Hoje deve *{reais(e['deve'])}*")
+    if e["vencimento"] and e["vencimento"] < datetime.now(FUSO).date():
+        linhas.append(f"⚠️ Venceu em {e['vencimento']:%d/%m/%Y}. Multa e juros de atraso não estão nesta conta")
+    elif e["vencimento"]:
+        linhas.append(f"⏰ Vence em {e['vencimento']:%d/%m/%Y}")
+        if e["vencimento"] not in [dia for _, dia in prazos]:
+            prazos = [*prazos, ("no vencimento", e["vencimento"])]
+    return "\n".join([*linhas, "", "*Para quitar de uma vez em*", *linhas_prazos(e, sorted(prazos, key=lambda p: p[1]))])
+
+
+def ler_prazos(quando, hoje):
+    """[(nome, dia)] do que a pessoa pediu: daqui tantos meses e dias, ou um dia certo."""
+    prazos = {}
+    for q in quando[:8]:
+        try:
+            dia, nome = date.fromisoformat(q["data"]), "no dia"
+        except (ValueError, TypeError):
+            meses, dias = min(max(int(q["meses"] or 0), 0), 600), min(max(int(q["dias"] or 0), 0), 20000)
+            dia, nome = emprestimo.dia_do_prazo(hoje, meses, dias), emprestimo.texto_prazo(meses, dias)
+        if dia >= hoje:
+            prazos.setdefault(dia, nome)
+    return [(nome, dia) for dia, nome in sorted(prazos.items())]
+
+
+def responder_emprestimo(con, c, hoje, figuras, pediu):
+    """Quanto deve, quanto vai pagar em cada prazo, ou a simulacao de um que ainda nao existe."""
+    pedidos = ler_prazos(c["quando"], hoje)
+    prazos = pedidos or prazos_de_sempre(hoje)
+    valor = dinheiro(c["valor"])
+
+    def desenhar(dividas, nome):
+        if pediu:
+            meses = [mais_meses(hoje, i) for i in range(13)]
+            figuras.append(lambda: grafico.colunas(nome, "Quanto precisa para quitar em cada mês, sem pagar nada antes",
+                                                   [(m, [sum(emprestimo.deve_em(e, m) for e in dividas)]) for m in meses], [("Dívida", grafico.LARANJA)]))
+    if valor:  # simulacao
+        if not 0 <= c["juros"] < 1000 or (c["juros"] and c["juros_periodo"] not in ("mes", "ano")):
+            return (f"🧮 Para simular {reais(valor)}, preciso saber os juros, e se são ao mês ou ao ano. Escreva assim:\n"
+                    f"*se eu pegar {quantidade_br(valor)} a 12% ao ano, quanto pago em 1 ano?*")
+        taxa, per = Decimal(str(c["juros"])), c["juros_periodo"] if c["juros"] else "ano"
+        iof, seguro = dinheiro(c["iof"]) or Decimal(0), dinheiro(c["seguro"]) or Decimal(0)
+        como = (c["custos"] if c["custos"] == "somado" else "descontado") if iof or seguro else None
+        inicio, caiu = emprestimo.comeco(valor, iof + seguro, como)
+        conta = {"data": hoje, "inicio": inicio, "taxa": taxa, "periodo": per, "pagamentos": []}
+        linhas = [f"🧮 *Simulação de {reais(valor)}*", f"📈 Juros: {texto_juros(taxa, per)}"]
+        if como:
+            linhas += [texto_custos(iof, seguro, como), f"💵 Cairia na conta: *{reais(caiu)}*" if como == "descontado" else f"💳 A dívida começaria em *{reais(inicio)}*"]
+        linhas += ["", "*Para quitar de uma vez em*"] + linhas_prazos(conta, prazos)
+        if not iof:
+            rural, comum = emprestimo.iof_estimado(valor, (prazos[-1][1] - hoje).days)
+            linhas += ["", f"🧾 Falta o IOF nessa conta. No crédito rural costuma dar uns {reais(rural)}; no empréstimo comum, uns {reais(comum)}."]
+        desenhar([conta], f"Simulação de {reais(valor)[:-3]}")
+        return "\n".join([*linhas, "", NOTA_JUROS, "_Só simulei, não anotei nada._"])
+    todos = emprestimo.carregar(con, hoje)
+    escolhidos = [e for e in todos if e["rotulo"] == c["qual"]] or [e for e in todos if not e["quitado"]] or todos[-3:]
+    if not escolhidos:
+        return ("📭 Ainda não tem nenhum empréstimo anotado.\n\n✍️ Para anotar: *peguei 50 mil no banco a 12% ao ano, IOF 190 e seguro 300*\n"
+                "🧮 Para simular: *se eu pegar 50 mil a 12% ao ano, quanto pago em 1 ano e 3 meses?*")
+    abertos = [e for e in escolhidos if not e["quitado"]]
+    blocos = [conta_emprestimo(e, prazos) for e in escolhidos]
+    if len(abertos) > 1:
+        def junto(dia):
+            return reais(sum(emprestimo.deve_em(e, dia) for e in abertos))
+        blocos.append("\n".join([f"➕ *Somando os {len(abertos)}*", f"Hoje: *{junto(hoje)}*"] + [f"• {nome}: *{junto(dia)}*" for nome, dia in prazos]))
+    if abertos:
+        blocos.append(NOTA_JUROS)
+        desenhar(abertos, "Dívida dos empréstimos" if len(abertos) > 1 else f"Empréstimo: {abertos[0]['nome']}")
+    return "\n\n".join(blocos)
+
+
 # --------------------------------------------------------------------- parcelas
-
-def mais_meses(d, n):
-    m = d.month - 1 + n
-    ini = date(d.year + m // 12, m % 12 + 1, 1)
-    ultimo = (ini + timedelta(days=32)).replace(day=1) - timedelta(days=1)
-    return ini.replace(day=min(d.day, ultimo.day))
-
 
 def dividir_parcelas(d):
     """[(dia, valor)] de cada parcela. Sem data dita, a primeira cai um mes depois da compra. Centavo que sobra vai na primeira."""
@@ -1295,14 +1635,15 @@ SEM_ACENTO_SQL = "translate(lower({}), 'áàâãäéêëíïóôõöúüç', 'aa
 EXEMPLOS = ("📊 quanto gastei este mês?\n⛽ quanto foi de diesel em novembro?\n🏷️ com o que mais gastei este ano?\n"
             "👤 quanto cada um retirou?\n☕ quantas sacas vendi este ano?\n📋 quais foram os últimos gastos?\n"
             "🛒 quantos sacos de adubo comprei este ano?\n↔️ gastei mais em novembro ou em outubro?\n"
-            "📈 gráfico dos gastos por mês\n🗓️ quais parcelas ainda faltam?\n🤝 quanto o meeiro deve?")
+            "📈 gráfico dos gastos por mês\n🗓️ quais parcelas ainda faltam?\n🤝 quanto o meeiro deve?\n"
+            "🏦 quanto vou pagar do empréstimo daqui 1 ano?\n🧮 se eu pegar 30 mil a 1% ao mês, quanto pago em 2 anos?")
 
 
-def esquema_consulta(cats, ativ, gente, meeiros=()):
+def esquema_consulta(cats, ativ, gente, meeiros=(), dividas=()):
     def um(opcoes):
         return {"type": "string", "enum": opcoes}
     campos = {
-        "tipo": um(["resumo", "total", "dividir", "comparar", "lista", "compras", "vendas", "a_vencer", "meeiro", "livre", "fora"]),
+        "tipo": um(["resumo", "total", "dividir", "comparar", "lista", "compras", "vendas", "a_vencer", "meeiro", "emprestimo", "livre", "fora"]),
         "grupos": {"type": "array", "items": um(GRUPOS)},
         "categorias": {"type": "array", "items": um([c["nome"] for c in cats])},
         "atividade": um(ativ + ["todas"]), "beneficiario": um(gente + ["todos"]), "lancado_por": um(gente + ["todos"]),
@@ -1311,11 +1652,20 @@ def esquema_consulta(cats, ativ, gente, meeiros=()):
         "periodo2": um(PERIODOS + ["nenhum"]), "de2": {"type": "string"}, "ate2": {"type": "string"}, "grafico": {"type": "boolean"},
         "dividir_por": um(list(DIVISOES) + ["nada"]), "ordem": um(["recentes", "maiores"]),
         "meeiro": um([*meeiros, "todos"]),
+        "emprestimo": {"type": "array", "items": {
+            "type": "object", "additionalProperties": False,
+            "required": ["qual", "quando", "valor", "juros", "juros_periodo", "iof", "seguro", "custos"],
+            "properties": {"qual": um([*(e["rotulo"] for e in dividas), "todos"]),
+                           "quando": {"type": "array", "items": {
+                               "type": "object", "additionalProperties": False, "required": ["meses", "dias", "data"],
+                               "properties": {"meses": {"type": "integer"}, "dias": {"type": "integer"}, "data": {"type": "string"}}}},
+                           "valor": {"type": "number"}, "juros": {"type": "number"}, "juros_periodo": um(["mes", "ano", "nao_informado"]),
+                           "iof": {"type": "number"}, "seguro": {"type": "number"}, "custos": um(["descontado", "somado", "nao_informado"])}}},
     }
     return {"type": "object", "additionalProperties": False, "required": list(campos), "properties": campos}
 
 
-def instrucoes_consulta(cats, ativ, gente, hoje, quem, meeiros=()):
+def instrucoes_consulta(cats, ativ, gente, hoje, quem, meeiros=(), dividas=()):
     lista = "\n".join(f"- {c['nome']} ({c['grupo']})" for c in cats)
     return f"""Você transforma a pergunta de alguém da família em uma consulta às contas da fazenda. Não responda à pergunta e não faça contas: só preencha os filtros. Quem procura e soma é o banco de dados.
 
@@ -1324,7 +1674,7 @@ Hoje é {DIAS[hoje.weekday()]}, {hoje:%Y-%m-%d}. Quem perguntou: {quem}.
 Categorias (grupo):
 {lista}
 
-Pessoas da família: {', '.join(gente)}. Atividades: {', '.join(ativ)}. Meeiros do cacau: {', '.join(meeiros)}.
+Pessoas da família: {', '.join(gente)}. Atividades: {', '.join(ativ)}. Meeiros do cacau: {', '.join(meeiros)}. Empréstimos: {', '.join(e["rotulo"] for e in dividas) or 'nenhum'}.
 
 tipo:
 - resumo: quanto entrou, saiu e sobrou; saldo; lucro; "como estão as contas".
@@ -1336,6 +1686,7 @@ tipo:
 - vendas: quantidade vendida ou preço médio de venda (sacas, arrobas, quilos, cabeças).
 - a_vencer: parcelas que ainda vão cair ("o que falta pagar?", "quanto ainda devo de parcela?").
 - meeiro: a conta do meeiro do cacau: colheita, o que ele levou, mão de obra, adiantamento, quem deve para quem.
+- emprestimo: tudo sobre empréstimo ou financiamento: quanto deve, quanto já pagou, quanto vai pagar numa data, e a simulação de um que ainda não pegaram ("se eu pegar 50 mil a 12% ao ano, quanto pago em 1 ano?"). Nunca use outro tipo para isso.
 - livre: o que dá para responder com os dados, mas não cabe nos tipos acima nem nos filtros abaixo: média, proporção, conta entre valores, mais de dois períodos, condição ("gastos acima de 1000"), quantidade por mês, dia da semana, ou a história dos preços de mercado do café, do cacau e do boi. Na dúvida entre um tipo acima que responde só uma parte e livre, use livre.
 - fora: o que os dados não respondem, como previsão, conselho, clima, dinheiro que tem no banco, ou quem apagou ou corrigiu algo.
 
@@ -1352,6 +1703,9 @@ Filtros:
 - grafico: true só quando a pessoa pedir um gráfico, um desenho ou para mostrar em barras ou linhas. "Gráfico dos gastos", sem dizer mais nada, é dividir por mes, com periodo este_ano.
 - dividir_por: só no tipo dividir. pessoa é de quem foi a retirada. Senão, nada.
 - meeiro: o nome, se disserem qual. Senão, todos.
+- emprestimo: só no tipo emprestimo, com um item; nos outros, vazio. qual é um dos empréstimos, se disserem; senão, todos.
+  quando: um item para cada prazo que a pessoa pedir. "Daqui 1 ano e 3 meses" é meses 15; "em 45 dias" é dias 45; um dia certo vai em data, em AAAA-MM-DD, e um mês pelo nome é o último dia dele. Os que não usar ficam 0 e vazio. Sem prazo na pergunta, quando fica vazio.
+  valor, juros, juros_periodo, iof, seguro e custos: só na simulação de um empréstimo que não está na lista. juros é a taxa em porcentagem, como foi dita, 0 se for sem juros e -1 se não disser; iof e seguro em reais; custos é descontado se saem do dinheiro que cai, somado se vão para a dívida. Fora da simulação: valor 0, juros -1, iof e seguro 0, e nao_informado.
 - ordem: maiores quando pedirem os maiores ou mais caros. Senão, recentes.
 
 A pergunta pode ter sido falada e transcrita por um programa, com palavras trocadas por outras de som parecido. Use o sentido."""
@@ -1359,12 +1713,12 @@ A pergunta pode ter sido falada e transcrita por um programa, com palavras troca
 
 def entender_pergunta(con, quem, hoje, texto, antes=None):
     cats, ativ, gente = contexto(con)
-    meeiros = meeiros_ativos(con)
+    meeiros, dividas = meeiros_ativos(con), emprestimo.carregar(con, hoje)
     partes = [{"type": "text", "text": f"A pergunta anterior desta pessoa, há poucos minutos, foi:\n<anterior>{antes}</anterior>\n"
                "Se a nova for continuação dela, aproveite os filtros que continuam valendo."}] if antes else []
-    c, te, ts = chamar_ia(instrucoes_consulta(cats, ativ, gente, hoje, quem, meeiros),
+    c, te, ts = chamar_ia(instrucoes_consulta(cats, ativ, gente, hoje, quem, meeiros, dividas),
                               partes + [{"type": "text", "text": f"<pergunta>{texto}</pergunta>"}],
-                              esquema_consulta(cats, ativ, gente, meeiros))
+                              esquema_consulta(cats, ativ, gente, meeiros, dividas))
     return c, cats, te, ts
 
 
@@ -1440,6 +1794,9 @@ def consultar(con, c, cats, hoje, figuras=None):
     figuras, pediu = [] if figuras is None else figuras, c["grafico"]
     if c["tipo"] == "meeiro":
         return "\n\n".join(conta_meeiro(con, n) for n in meeiros_ativos(con) if c["meeiro"] in (n, "todos"))
+    if c["tipo"] == "emprestimo":
+        vazio = {"qual": "todos", "quando": [], "valor": 0, "juros": -1, "juros_periodo": "nao_informado", "iof": 0, "seguro": 0, "custos": "nao_informado"}
+        return responder_emprestimo(con, next(iter(c.get("emprestimo") or []), vazio), hoje, figuras, pediu)
     de, ate, quando = periodo(con, c, hoje)
     escolhidas = [k for k in cats if k["nome"] in c["categorias"]]
     grupos = {k["grupo"] for k in escolhidas} or set(c["grupos"])
@@ -1757,7 +2114,7 @@ Regras da consulta:
 - Traga também a data, a loja ou o produto quando ajudar a reconhecer a resposta.
 
 Campos da resposta:
-- possivel: false se estes dados não respondem à pergunta (previsão, conselho, dinheiro no banco, clima, quem apagou ou corrigiu). Nesse caso, deixe o resto vazio e grafico como nenhum.
+- possivel: false se estes dados não respondem à pergunta (previsão, conselho, dinheiro no banco, empréstimo, clima, quem apagou ou corrigiu). Nesse caso, deixe o resto vazio e grafico como nenhum.
 - titulo: até 8 palavras, com o assunto e o período.
 - explicacao: uma frase curta e simples, para quem não é da área, dizendo o que foi somado ou comparado e em qual período. Não diga nenhum valor.
 - colunas: na mesma ordem do SELECT, o nome que a pessoa vai ler e o formato: dinheiro, quantidade (número), porcentagem, data (dia), mes (primeiro dia do mês) ou texto. Se a quantidade tiver uma unidade só, ponha no nome: "Sacos".
@@ -2729,6 +3086,25 @@ def teste():
                 print("LIVRE OK" if resposta else "A IA achou que os dados nao respondem. Mande print.")
             except ErroAviso as e:
                 print(f"A pergunta livre nao funcionou: {e} O resto funciona. Mande print.")
+            frase = "peguei 50 mil emprestado no Banco Exemplo hoje, a 12% ao ano, com IOF de 190 e seguro de 300 descontados, para pagar em 1 ano e 3 meses"
+            print("\nEmprestimo de teste (nao salva):", frase)
+            try:
+                saida, cats, gente, te, ts = entender(con, "Ana", hoje, frase)
+                d = normalizar(saida["lancamentos"][0], cats, gente, hoje, meeiros_ativos(con), emprestimo.abertos(con, hoje))
+                e = d["emprestimo"] or {}
+                if not e or falta_emprestimo(d):
+                    raise ValueError(f"entendeu diferente: {e}")
+                print(resumo_emprestimo(con, d, hoje)[0])
+                certo = (d["valor"], Decimal(e["juros"]), e["juros_periodo"], e["iof"], e["seguro"], e["custos"], e["vencimento"]) == (
+                    "50000.00", 12, "ano", "190.00", "300.00", "descontado", mais_meses(hoje, 15).isoformat())
+                frase = "se eu pegar 30 mil a 1% ao mês, quanto pago em 1 ano e 3 meses?"
+                c, cats, te, ts = entender_pergunta(con, "Ana", hoje, frase)
+                print("\n" + frase + "\n" + consultar(con, c, cats, hoje))
+                x = c["emprestimo"][0] if c["tipo"] == "emprestimo" and c["emprestimo"] else {}
+                certo = certo and x and (x["valor"], x["juros"], x["juros_periodo"]) == (30000, 1, "mes") and [q["meses"] for q in x["quando"]] == [15]
+                print("\nEMPRESTIMO OK" if certo else f"\nO emprestimo funcionou, mas entendeu diferente do esperado: {e} {x}. Mande print.")
+            except (ErroAviso, ValueError, LookupError) as erro:
+                print(f"O emprestimo nao funcionou: {erro}. O resto funciona. Mande print.")
             try:
                 grafico.colunas("Teste", "", [(hoje, [1])], [("Teste", grafico.AZUL)])
                 print("GRAFICO OK")

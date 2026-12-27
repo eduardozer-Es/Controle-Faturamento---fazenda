@@ -26,6 +26,8 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from PIL import Image, ImageOps
 
+import emprestimo
+
 AQUI = Path(__file__).with_name("painel_web")
 MODOS = ("internet", "tailscale", "desligado")
 COOKIE = "__Host-aparelho"    # o prefixo obriga o navegador a so aceitar com https e so deste endereco
@@ -60,6 +62,7 @@ def dados(con, nome, agora):
         "precos": linhas(con, "SELECT dia AS d, produto AS t, unidade AS u, preco AS v FROM consulta.precos WHERE dia > %s::date - 200 ORDER BY dia", agora.date()),
         "meeiros": linhas(con, "SELECT nome, colheu, parte_kg, levou, devolveu, acertou_kg, saldo_kg, gastos, parte_rs, trabalho, recebeu, pagou, acertou_rs, saldo_rs FROM vw_meeiro ORDER BY nome"),
         "meeiro": linhas(con, "SELECT data AS d, meeiro AS m, acao AS x, kg, valor AS v FROM consulta.meeiro ORDER BY data DESC LIMIT 60"),
+        "emprestimos": emprestimo.para_painel(con, agora.date()),
         "pendentes": linhas(con, """SELECT r.criado_em::date AS d, p.nome AS q, r.dados->>'descricao' AS t, (r.dados->>'valor')::numeric AS v
                                       FROM bot_rascunhos r JOIN pessoas p ON p.id = r.pessoa_id
                                      WHERE r.estado IN ('aguardando','corrigindo','aguardando_admin') ORDER BY r.criado_em DESC LIMIT 20"""),

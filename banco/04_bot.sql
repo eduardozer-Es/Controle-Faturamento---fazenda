@@ -268,6 +268,39 @@ CREATE TABLE IF NOT EXISTS compras (
 );
 CREATE INDEX IF NOT EXISTS ix_compras_lanc ON compras (lancamento_id);
 
+-- Emprestimos que a familia pegou. Ficam fora das contas da fazenda: nem o que entra e faturamento, nem o que se paga e gasto.
+-- A divida e os juros compostos sao calculados na hora, em bot/emprestimo.py; aqui so fica o que foi combinado e o que foi pago
+CREATE TABLE IF NOT EXISTS emprestimos (
+    id              bigserial PRIMARY KEY,
+    nome            text NOT NULL,                                       -- banco, cooperativa ou pessoa
+    data            date NOT NULL,
+    valor           numeric(12,2) NOT NULL CHECK (valor > 0),            -- o que foi pedido, antes de IOF e seguro
+    taxa            numeric(9,4) NOT NULL CHECK (taxa >= 0),             -- em porcentagem
+    periodo         text NOT NULL CHECK (periodo IN ('mes','ano')),
+    iof             numeric(12,2) NOT NULL DEFAULT 0 CHECK (iof >= 0),
+    seguro          numeric(12,2) NOT NULL DEFAULT 0 CHECK (seguro >= 0),
+    custos          text CHECK (custos IN ('descontado','somado')),      -- IOF e seguro: sairam do que caiu, ou foram para a divida
+    vencimento      date,
+    descricao       text,
+    lancado_por_id  int NOT NULL REFERENCES pessoas(id),
+    status          text NOT NULL DEFAULT 'confirmado' CHECK (status IN ('confirmado','cancelado')),
+    rascunho_id     bigint UNIQUE,
+    criado_em       timestamptz NOT NULL DEFAULT now(),
+    CHECK (iof + seguro < valor)
+);
+CREATE TABLE IF NOT EXISTS emprestimo_pagamentos (
+    id              bigserial PRIMARY KEY,
+    emprestimo_id   bigint NOT NULL REFERENCES emprestimos(id),
+    data            date NOT NULL,
+    valor           numeric(12,2) NOT NULL CHECK (valor > 0),
+    quitou          boolean NOT NULL DEFAULT false,                      -- acabou a divida, mesmo que a nossa conta de uma diferenca
+    lancado_por_id  int NOT NULL REFERENCES pessoas(id),
+    status          text NOT NULL DEFAULT 'confirmado' CHECK (status IN ('confirmado','cancelado')),
+    rascunho_id     bigint UNIQUE,
+    criado_em       timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS ix_emprestimo_pagamentos ON emprestimo_pagamentos (emprestimo_id);
+
 -- Perguntas livres: a IA escreve a consulta, e ela roda como "pergunta", que so enxerga as visoes daqui.
 -- Fora do alcance: o registro de quem fez o que, os numeros de telefone, as mensagens e qualquer gravacao.
 DO $$ BEGIN CREATE ROLE pergunta NOLOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
@@ -341,6 +374,8 @@ GRANT SELECT ON sistema_estado, vw_cotacao_cafe, vw_cotacao_outras, vw_lancament
 GRANT SELECT, INSERT ON meeiros, meeiro_cacau, compras TO bot;
 GRANT UPDATE (nome, ativo) ON meeiros TO bot;
 GRANT UPDATE (status) ON meeiro_cacau TO bot;
+GRANT SELECT, INSERT ON emprestimos, emprestimo_pagamentos TO bot;
+GRANT UPDATE (status) ON emprestimos, emprestimo_pagamentos TO bot;
 GRANT SELECT, INSERT, UPDATE ON cotacao_cafe, cotacao_outras, bot_config TO bot;
 GRANT SELECT, INSERT ON cotacao_envios, cotacao_rodadas TO bot;
 GRANT SELECT, INSERT ON painel_retratos TO bot;
