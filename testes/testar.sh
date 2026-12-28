@@ -3,6 +3,7 @@
 # Precisa de Postgres 16+ instalado e:  pip install -r bot/requirements.txt
 # Roda como root (o Postgres temporario usa o usuario postgres).
 set -euo pipefail
+export TZ=America/Sao_Paulo   # o bot usa a hora da fazenda: sem isto, depois das 21h um servidor em UTC ja esta no dia seguinte
 cd "$(dirname "$0")/.."
 B=$(ls -d /usr/lib/postgresql/*/bin | tail -1); T=$(mktemp -d /tmp/pgbot.XXXX); chown postgres "$T"
 trap 'su postgres -c "$B/pg_ctl -m immediate -D $T/d stop" >/dev/null 2>&1 || true' EXIT
