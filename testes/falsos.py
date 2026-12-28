@@ -22,6 +22,7 @@ def livre(**k):
 async def controle(r: Request):
     c = await r.json()
     if c.get("limpar"): E["enviadas"].clear(); E["pedidos"].clear()
+    if c.get("esquece"): E["ia"].clear()  # respostas que sobraram na fila
     if "ia" in c: E["ia"].append({"intencao": c.get("intencao", "lancamento"), "lancamentos": [item(**i) for i in c["ia"]]})
     if "consulta" in c: E["ia"] += [{"intencao": c.get("intencao", "pergunta"), "lancamentos": []}, filtros(**c["consulta"])]
     if "livre" in c: E["ia"] += [{"intencao": "pergunta", "lancamentos": []}, filtros(tipo="livre", grafico=c.get("pediu", False)), *[livre(**x) for x in c["livre"]]]

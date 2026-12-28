@@ -92,4 +92,12 @@ INSERT INTO vendas_outras (lancamento_id, quantidade, unidade, preco_unitario)
 SELECT id, round(valor / preco), unidade, round(valor / round(valor / preco), 2)
   FROM lancamentos JOIN (VALUES ('Venda de cacau seco', 20, 'kg'), ('Venda de bezerros', 2000, 'cabeca')) AS x (descr, preco, unidade) ON descr = descricao
 ON CONFLICT DO NOTHING;
+-- Emprestimos INVENTADOS, fora das contas da fazenda: um que ja teve pagamento e tem vencimento, e outro mais novo
+WITH e AS (
+  INSERT INTO emprestimos (nome, data, valor, taxa, periodo, iof, seguro, custos, vencimento, descricao, lancado_por_id)
+  SELECT 'Banco Exemplo', (current_date - interval '9 months')::date, 40000, 10.5, 'ano', 152, 280, 'descontado', (current_date + interval '15 months')::date, 'Custeio da safra', min(id)
+    FROM pessoas WHERE nome = 'Ana' RETURNING id, lancado_por_id)
+INSERT INTO emprestimo_pagamentos (emprestimo_id, data, valor, lancado_por_id) SELECT id, (current_date - interval '3 months')::date, 8000, lancado_por_id FROM e;
+INSERT INTO emprestimos (nome, data, valor, taxa, periodo, descricao, lancado_por_id)
+SELECT 'Cooperativa Exemplo', (current_date - interval '2 months')::date, 12000, 1.2, 'mes', 'Secador', min(id) FROM pessoas WHERE nome = 'João';
 COMMIT;

@@ -589,7 +589,7 @@ try:
     r = pe(valor=30000); ok("simular sem dizer os juros", "preciso saber os juros" in r and "Simulação" not in r, r); ctl(consulta=dict(tipo="emprestimo", grafico=True, emprestimo=dict(valor=30000, juros=1, juros_periodo="mes"))); texto("gráfico"); ok("simular com grafico", "image" in ultimas()[0] and "Simulação" in corpo(ultimas()[0]))
     if q("SELECT pode_consultar p FROM pessoas WHERE nome='João'")[0]["p"]: texto("/consulta João")
     ctl(consulta=dict(tipo="emprestimo", emprestimo={})) ; texto("quanto devo do empréstimo?", de=JOAO); ok("emprestimo: quem nao foi liberado nao ve", "🔒" in corpo(ultimas()[0])); ctl()
-    while ctl()["restam"]: httpx.post("http://127.0.0.1:9100/v1/messages", json={})
+    ctl(esquece=1)
     # permissoes
     bot = psycopg.connect("host=127.0.0.1 port=5544 dbname=fazenda user=bot", autocommit=True)
     for s in ("DELETE FROM lancamentos", "UPDATE lancamentos SET valor=1", "UPDATE pessoas SET admin=true", "DELETE FROM bot_log", "DELETE FROM cotacao_cafe", "UPDATE bot_log SET nome='x'", "DROP TABLE lancamentos", "DELETE FROM meeiro_cacau", "UPDATE meeiro_cacau SET kg=1", "UPDATE meeiros SET parte=0.1", "DELETE FROM emprestimos", "UPDATE emprestimos SET taxa=0", "UPDATE emprestimo_pagamentos SET valor=1"):
