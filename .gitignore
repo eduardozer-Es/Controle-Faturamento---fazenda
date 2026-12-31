@@ -1,6 +1,8 @@
 # Nunca vao para o GitHub: chaves, dados da familia e copias do banco
 .env
 .env.*
+drive.conf*
+duplicati/
 rclone.conf*
 *.dump
 *.parcial

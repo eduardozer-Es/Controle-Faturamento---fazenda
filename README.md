@@ -33,6 +33,7 @@ A primeira versão só lia comprovante e texto. Desde então, cada atualização
 | "Quantos sacos de adubo a gente comprou, e por quanto?" | Quantidade, unidade e preço de cada produto, lidos da mensagem ou da nota |
 | Perguntar qualquer coisa, e ver o gráfico junto com o valor | Perguntas livres, comparação entre períodos e gráfico na resposta |
 | Um painel bonito, que abre nos dados móveis, sem instalar nada | Página própria, por link do WhatsApp, com a foto de cada comprovante |
+| Não perder as contas se o servidor queimar ou sumir | Cópia do banco e das fotos no Google Drive, trancada com senha, conferida depois de enviada |
 | Preocupação com a segurança do painel | Só leitura, só para números autorizados, com o link preso ao aparelho |
 | "O link fica lá para sempre?" | Validade de 30 dias, e depois a cópia das contas é apagada |
 | "Peguei um empréstimo. Quanto vou pagar daqui a 1 ano e 3 meses?" | Empréstimos com juros compostos, IOF e seguro, a dívida em qualquer data, e simulação antes de pegar |
@@ -84,6 +85,7 @@ flowchart LR
 - **A coleta não inventa número.** O café vem do Centro do Comércio de Café de Vitória, o cacau do Mercado do Cacau e o boi do Incaper. O bot confere a data, as colunas e a faixa de valores, e grava um preço por dia, sem duplicar. Se uma página mudar de formato, ele continua mostrando o último preço dela, com a data, as outras seguem normais e o comando `/cafe` mostra o erro para quem administra.
 - **Quilo é quilo, dinheiro é dinheiro.** A conta do meeiro guarda os dois separados. Só vira uma coisa na outra quando alguém pede o acerto, com o preço usado aparecendo antes de salvar.
 - **Empréstimo não é faturamento.** O dinheiro que entra e o que se paga ficam fora dos gastos e das entradas, numa conta só da dívida. Nada de saldo guardado: o banco tem só o que foi combinado e o que foi pago, e a dívida é calculada na hora, para qualquer data, em `bot/emprestimo.py`. A IA lê a taxa e o prazo da mensagem; os juros quem calcula é o código, com `Decimal`.
+- **Backup que não foi testado não é backup.** Todo dia às 3h o servidor guarda o banco (30 dias) e manda o banco e as fotos para o Google Drive (90 dias). As cópias são trancadas com senha antes de sair, e o acesso só enxerga os arquivos que o próprio backup criou. Ao ligar, ele baixa a cópia de volta, abre com a senha e compara byte a byte com a original. Se faltar arquivo no destino, ele se conserta na próxima vez, e se ficar mais de dois dias sem funcionar, o bot avisa quem administra.
 - **Alguém de fora percebe a queda.** Um servidor desligado não consegue avisar que desligou. Por isso ele dá um sinal de vida a cada 5 minutos, e um serviço externo avisa quando o sinal para. Nenhum dado da fazenda vai no sinal.
 - **O áudio não sai do servidor.** A transcrição roda localmente, em um processo separado: se o modelo travar, o bot continua respondendo. O arquivo de voz não é guardado.
 - **Poucas portas abertas.** Só o bot fica público, e recusa aviso sem a assinatura HMAC da Meta. A página do painel não mostra nada sem uma chave válida, só roda o próprio script (CSP com hash) e pode ficar restrita à VPN: aí, para o resto da internet, ela responde como um endereço que não existe. O Metabase abre só pela VPN ou, no Wi-Fi, por uma entrada que só permite leitura.
@@ -91,7 +93,7 @@ flowchart LR
 
 ## Tecnologias
 
-Python 3.13 (FastAPI, psycopg, faster-whisper), PostgreSQL 17, Metabase, Docker Compose, WhatsApp Cloud API, API de LLM com visão e saída estruturada, Tailscale, Healthchecks.io, nginx, rclone e Bash.
+Python 3.13 (FastAPI, psycopg, faster-whisper), PostgreSQL 17, Metabase, Docker Compose, WhatsApp Cloud API, API de LLM com visão e saída estruturada, Tailscale, Healthchecks.io, nginx, Duplicati e Bash.
 
 ## Testes
 
@@ -124,6 +126,7 @@ bash scripts/instalar_base.sh                    # Docker, banco, Metabase e bac
 bash scripts/instalar_bot.sh                     # pede as chaves e liga o bot
 python3 painel/montar_painel.py                  # monta o painel
 bash scripts/ligar_aviso.sh                      # opcional: avisa no celular se o servidor parar
+bash scripts/ligar_drive.sh                      # opcional: manda a cópia de segurança para o Google Drive
 ```
 
 As chaves ficam só no servidor, em `~/fazenda/.env`, fora do repositório.

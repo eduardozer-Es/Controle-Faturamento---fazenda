@@ -1,61 +1,85 @@
 #!/bin/bash
-# Liga a copia de seguranca ao Google Drive. Rode uma vez (ou "ligar_drive.sh refazer" para trocar a conta).
-# Entre no PC com:  ssh -L 53682:127.0.0.1:53682 usuario@servidor
+# Liga a copia de seguranca ao Google Drive, pelo Duplicati. Nao precisa criar nada no Google.
+#   bash scripts/ligar_drive.sh             liga (rode uma vez)
+#   bash scripts/ligar_drive.sh refazer     troca a conta do Google ou o codigo
+#   bash scripts/ligar_drive.sh restaurar   num PC novo: traz tudo do Drive para ~/do-drive
 set -Eeuo pipefail
-trap 'echo; echo "### PAROU COM ERRO na linha $LINENO. Mande print, sem a chave secreta e sem a senha."' ERR
+trap 'echo; echo "### PAROU COM ERRO na linha $LINENO. Mande print, sem o codigo AuthID e sem a senha."' ERR
 [ "$(id -u)" -ne 0 ] || { echo "Rode sem sudo: bash scripts/ligar_drive.sh"; exit 1; }
 DIR="$HOME/fazenda"
 REPO=$(cd "$(dirname "$0")/.." && pwd)
-CONF="$DIR/rclone.conf"
-[ -f "$DIR/docker-compose.yml" ] || { echo "Rode no servidor."; exit 1; }
+CONF="$DIR/drive.conf"
+PROGRAMA=${DUPLICATI_PASTA:-/opt/duplicati}
+VERSAO=2.4.1.2_stable_2026-11-30
+SOMA=ff056f707507f851a5cb6c4bcf494f336c63714b69d8608df0c9dbb950cce290
+SITE=https://oauth-service.duplicati.com
+[ -f "$DIR/docker-compose.yml" ] || { echo "Rode dentro do servidor."; exit 1; }
 cd "$DIR"
 sudo -v
-command -v rclone >/dev/null || { echo "Instalando o rclone..."; sudo apt-get update -qq </dev/null; sudo apt-get install -y -qq rclone </dev/null >/dev/null; }
 cp "$REPO/scripts/backup.sh" "$DIR/backup.sh"; chmod 755 "$DIR/backup.sh"
-rc() { sudo rclone --config "$CONF" "$@"; }
+sudo mkdir -p "$DIR/duplicati"; sudo chmod 700 "$DIR/duplicati"
+
+# o Duplicati fica so numa pasta: nao instala servico, nao abre porta e nao fica rodando
+if [ "$(sudo cat "$PROGRAMA/versao-instalada" 2>/dev/null)" != "$VERSAO" ]; then
+  echo "Baixando o Duplicati (82 MB)..."
+  T=$(mktemp -d)
+  curl -4 -fL --retry 5 --progress-bar -o "$T/d.deb" "https://github.com/duplicati/duplicati/releases/download/v$VERSAO/duplicati-$VERSAO-linux-x64-cli.deb"
+  echo "$SOMA  $T/d.deb" | sha256sum -c --quiet || { echo "O arquivo veio diferente do esperado. Nao usei. Rode de novo."; exit 1; }
+  dpkg-deb -x "$T/d.deb" "$T/x"
+  sudo rm -rf "$PROGRAMA"; sudo cp -r "$T/x/usr/lib/duplicati" "$PROGRAMA"; sudo chown -R root:root "$PROGRAMA"
+  echo "$VERSAO" | sudo tee "$PROGRAMA/versao-instalada" >/dev/null
+  rm -rf "$T"
+fi
 
 if ! sudo test -f "$CONF" || [ "${1:-}" = refazer ]; then
-  sudo rm -f "$CONF.novo"
-  echo; echo "=== 1/3 Dados do Google (os que voce criou em console.cloud.google.com) ==="
+  echo; echo "=== 1/3 Entrar no Google ==="
+  echo "No navegador, abra   $SITE"
+  echo "Clique em 'Google Drive (limited) login', escolha sua conta e permita."
+  echo "Vai aparecer um codigo chamado AuthID. Copie ele inteiro. Ele e uma chave: nao mande print."
   while :; do
-    read -rp "ID do cliente (termina com .apps.googleusercontent.com): " ID; ID=$(tr -d '[:space:]' <<<"$ID")
-    [[ $ID =~ ^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$ ]] && break; echo "Nao parece certo. Copie de novo."
+    read -rsp "Cole o AuthID aqui e aperte Enter (nada aparece na tela): " ID; echo; ID=$(tr -d '[:space:]' <<<"$ID")
+    N=${#ID}; if [ $((N % 2)) -eq 0 ] && [ "$N" -gt 0 ] && [ "${ID:0:N/2}" = "${ID:N/2}" ]; then ID=${ID:0:N/2}; fi   # colou duas vezes
+    [[ $ID =~ ^[[:graph:]]{20,}$ ]] || { echo "Nao parece certo (recebi ${#ID} caracteres). Copie de novo."; continue; }
+    R=$(printf 'X-AuthID: %s\n' "$ID" | curl -4 -s -m 40 -o /dev/null -w '%{http_code}' -H @- "$SITE/refresh") || true
+    [ "$R" = 200 ] && break
+    if [ "$R" = 000 ]; then echo "Nao consegui falar com o site. Veja a internet e cole de novo."
+    else echo "O Google nao aceitou esse codigo (resposta $R). Recarregue a pagina, entre de novo e copie o codigo novo."; fi
   done
-  while :; do
-    read -rsp "Chave secreta do cliente (nada aparece na tela): " SEC; echo; SEC=$(tr -d '[:space:]' <<<"$SEC")
-    N=${#SEC}; if [ $((N % 2)) -eq 0 ] && [ "$N" -gt 0 ] && [ "${SEC:0:N/2}" = "${SEC:N/2}" ]; then SEC=${SEC:0:N/2}; fi
-    [ ${#SEC} -ge 20 ] && break; echo "Nao parece certo (recebi ${#SEC} caracteres). Copie de novo."
-  done
-  echo; echo "=== 2/3 Autorizar no navegador ==="
-  echo "Vai aparecer um link que comeca com http://127.0.0.1:53682/ . Abra no navegador DESTE computador,"
-  echo "entre na sua conta do Google e clique em permitir. Depois volte aqui e espere."
-  echo
-  # so o acesso "drive.file": ele enxerga apenas os arquivos que ele mesmo criar, nada mais do seu Drive
-  sudo rclone --config "$CONF.novo" config create drive drive client_id="$ID" client_secret="$SEC" scope=drive.file >/dev/null
-  sudo rclone --config "$CONF.novo" --bind 0.0.0.0 lsd drive: >/dev/null
   echo "OK: o Google Drive aceitou."
-  echo; echo "=== Senha do backup ==="
-  echo "Se este e um PC NOVO e voce quer trazer um backup antigo, cole a senha antiga."
-  read -rp "Senao, aperte so Enter para criar uma senha nova: " SENHA; SENHA=$(tr -d '[:space:]' <<<"$SENHA")
+
+  echo; echo "=== 2/3 Senha do backup ==="
+  ANTIGA=$(sudo sed -n 's/^--passphrase=//p' "$CONF" 2>/dev/null || true)
+  if [ "${1:-}" = restaurar ]; then
+    until read -rp "Cole a senha do backup antigo: " SENHA && SENHA=$(tr -d '[:space:]' <<<"$SENHA") && [ -n "$SENHA" ]; do :; done
+  else
+    echo "Se ja existe um backup seu no Drive, cole a senha antiga."
+    read -rp "Senao, aperte so Enter$([ -n "$ANTIGA" ] && echo ' para continuar com a mesma senha de hoje' || echo ' para criar uma senha nova'): " SENHA
+    SENHA=$(tr -d '[:space:]' <<<"$SENHA"); SENHA=${SENHA:-$ANTIGA}
+  fi
   if [ -z "$SENHA" ]; then
     SENHA=$(python3 -I -c "import secrets; a='abcdefghjkmnpqrstuvwxyz23456789'; print('-'.join(''.join(secrets.choice(a) for _ in range(4)) for _ in range(5)))")
     echo; echo "   SENHA DO BACKUP:   $SENHA"; echo
     echo "Guarde junto com as outras chaves. SEM ELA NINGUEM CONSEGUE ABRIR O BACKUP, nem voce. Nao mande print desta parte."
     until read -rp "Depois de guardar, escreva os 4 ultimos caracteres dela: " F && [ "$F" = "${SENHA: -4}" ]; do echo "Nao bateu. Confira o que voce guardou."; done
   fi
-  sudo rclone --config "$CONF.novo" config create cofre crypt remote="drive:Backup Fazenda" filename_encryption=off \
-    directory_name_encryption=false password="$SENHA" --obscure >/dev/null
-  sudo mv "$CONF.novo" "$CONF"; sudo chmod 600 "$CONF"
+  # o acesso "limited" enxerga apenas os arquivos que o proprio Duplicati criar, nada mais do seu Drive
+  printf '%s\n' "--target=${DRIVE_DESTINO:-googledrive://Backup%20Fazenda}" "--authid=$ID" "--oauth-url=$SITE/refresh" "--passphrase=$SENHA" |
+    sudo sh -c 'umask 077; cat > "$1.novo" && mv "$1.novo" "$1"' _ "$CONF"
+  sudo rm -f "$DIR/duplicati/drive.sqlite" "$DIR"/rclone.conf.novo
   clear 2>/dev/null || true
 fi
 
+if [ "${1:-}" = restaurar ]; then
+  echo; echo "=== 3/3 Trazendo tudo do Drive para ~/do-drive ==="
+  sudo "$DIR/backup.sh" trazer "$HOME/do-drive" </dev/null
+  exit 0
+fi
+
 echo; echo "=== 3/3 Primeira copia e conferencia ==="
-sudo "$DIR/backup.sh" </dev/null
-ULTIMO=$(sudo sh -c "ls -t '$DIR'/backups/fazenda-*.dump | head -1")
-TMP=$(sudo mktemp -d)
-rc copy "cofre:banco/$(basename "$ULTIMO")" "$TMP"           # baixa de volta e compara byte a byte com o original
-if sudo cmp -s "$ULTIMO" "$TMP/$(basename "$ULTIMO")"; then echo "OK: baixei a copia do Drive de volta e ela esta igual ao original."
-else echo "ATENCAO: a copia do Drive NAO bateu com o original. Mande print."; exit 1; fi
-sudo rm -rf "$TMP"
-echo "No Drive agora: $(rc size cofre: | tr '\n' ' ')"
+MB=$(sudo du -cm "$DIR/backups" "$DIR/comprovantes" | awk 'END{print $1}')
+echo "Sao uns $MB MB. Vai devagar para nao ocupar a internet toda: ate uns $((MB / 15 + 2)) minutos."
+echo "Pode deixar esta janela aberta e esperar. Nada aparece enquanto ele manda."
+sudo bash -c '"$1" && "$1" conferir' _ "$DIR/backup.sh" </dev/null || {
+  echo "Nao deu certo desta vez. Nada foi perdido: a copia deste PC continua. Mande print desta tela."
+  echo "Para tentar de novo, rode o mesmo comando. Para entrar no Google de novo: bash scripts/ligar_drive.sh refazer"; exit 1; }
 echo; echo "PRONTO. Backup no Google Drive ligado, na pasta 'Backup Fazenda'. Ele roda sozinho todo dia as 3h."
